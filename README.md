@@ -1,6 +1,7 @@
-# Get-Chaos-Value
+# i16xaNe.Ninja
 ExileAPI Plugin for instant price data comparison.
 
+A reworked build of the Get-Chaos-Value (Ninja Price) plugin:
 https://www.ownedcore.com/forums/mmo/path-of-exile/poe-bots-programs/635847-poehud-plugin-ninja-pricer.html
 
 What does it do?
@@ -46,7 +47,7 @@ A price in divines ends with `D`, a price in chaos with `C`. The mark can be swi
 
 The settings menu is split into tabs and is available in English and Russian (General > Language). Russian needs the Cyrillic glyph range in the ExileApi font settings.
 
-To install, put the `Ninja Price` folder into `Plugins/Source` of ExileApi.
+To install, put the `i16xaNe.Ninja` folder into `Plugins/Source` of ExileApi. When updating from the old `Ninja Price` folder, delete that folder first. The settings start fresh under `config/i16xaNe.Ninja`; the old `config/Ninja_Price.Main` folder and `config/global/Ninja_Price.Main_settings.json` are no longer used and can be deleted.
 
 ## Russian game client
 
