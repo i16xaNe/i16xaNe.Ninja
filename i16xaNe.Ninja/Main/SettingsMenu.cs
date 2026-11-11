@@ -958,8 +958,8 @@ public partial class Main
 
         MenuSection("Your own sounds", "Свои звуки");
         MenuNote(
-            "Put .wav files into the sounds folder and press Reload: they appear in the lists above. 16 bit PCM WAV plays everywhere; a short sound (under 3 seconds) with no silence at the start works best. A built-in sound edited in that folder keeps your version.",
-            "Положите .wav-файлы в папку звуков и нажмите «Перечитать» - они появятся в списках выше. 16-битный PCM WAV играет везде; лучше короткий звук (до 3 секунд) без тишины в начале. Если изменить встроенный звук в этой папке, останется ваша версия.");
+            $"Put sound files into the sounds folder and press Reload: they appear in the lists above. Any common format works: WAV, MP3, OGG, Opus, FLAC, M4A / AAC, WMA and others Windows can play; they are converted to WAV once. A file longer than {MaxSoundSeconds:0} seconds is cut with a fade. A short sound with no silence at the start works best. A built-in sound edited in that folder keeps your version.",
+            $"Положите звуки в папку звуков и нажмите «Перечитать» - они появятся в списках выше. Подходит любой популярный формат: WAV, MP3, OGG, Opus, FLAC, M4A / AAC, WMA и другие, которые умеет Windows; они один раз переводятся в WAV. Файл длиннее {MaxSoundSeconds:0} секунд обрезается с затуханием. Лучше короткий звук без тишины в начале. Если изменить встроенный звук в этой папке, останется ваша версия.");
         if (ImGui.Button($"{T("Open the sounds folder", "Открыть папку звуков")}##soundLibraryFolder"))
         {
             Directory.CreateDirectory(SoundDirectory);
@@ -972,16 +972,25 @@ public partial class Main
             ReloadSoundList();
         }
 
+        var converting = SoundConversionsPending;
+        if (converting > 0)
+        {
+            ImGui.SameLine();
+            ImGui.TextDisabled($"{T("converting", "переводятся в WAV")}: {converting}...");
+        }
+
         if (RejectedSoundFiles.Count > 0)
         {
+            ImGui.PushTextWrapPos(0);
             MenuColoredText(Settings.StyleSettings.LossColor,
-                $"{T("Not WAV files, skipped", "Не WAV-файлы, пропущены")}: {string.Join(", ", RejectedSoundFiles.Take(6))}{(RejectedSoundFiles.Count > 6 ? " ..." : "")}");
+                $"{T("Cannot be used, skipped", "Не удалось прочитать, пропущены")}: {string.Join(", ", RejectedSoundFiles.Take(6))}{(RejectedSoundFiles.Count > 6 ? " ..." : "")}");
+            ImGui.PopTextWrapPos();
         }
 
         MenuSection("Sounds of single uniques", "Звуки отдельных уников");
         MenuNote(
-            "To give a unique its own sound, put a file named after it next to the settings, for example Mageblood.wav (the English name). It plays instead of the drop sound.",
-            "Чтобы дать унику свой звук, положите рядом с настройками файл с его названием, например Mageblood.wav (название английское). Он играет вместо звука дропа.");
+            "To give a unique its own sound, put a file named after it next to the settings, for example Mageblood.wav or Mageblood.mp3 (the English name). It plays instead of the drop sound.",
+            "Чтобы дать унику свой звук, положите рядом с настройками файл с его названием, например Mageblood.wav или Mageblood.mp3 (название английское). Он играет вместо звука дропа.");
         MenuToggle("soundCustomBelow", sound.PlayCustomSoundsIfBelowThreshold, "Play them at any price", "Играть их при любой цене");
         if (ImGui.Button($"{T("Open the settings folder", "Открыть папку настроек")}##soundFolder"))
         {

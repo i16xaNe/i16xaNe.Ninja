@@ -3,12 +3,15 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace i16xaNe.Ninja;
 
 /// <summary>
 /// The drop sounds to choose from: the built-in ones, written once into the "sounds" folder of the plugin settings,
-/// and any .wav the player puts into that folder.
+/// and any sound file the player puts into that folder. The ExileApi player takes 16 bit WAV only, so other files
+/// (MP3, OGG, FLAC, M4A...) are converted once, in the background, into a cache folder next to it.
 /// </summary>
 public partial class Main
 {
@@ -19,6 +22,9 @@ public partial class Main
 
     internal const string DefaultValuableSound = "Chime";
     internal const string DefaultExtraValuableSound = "Arpeggio";
+
+    /// <summary>A drop sound is a short cue: a longer file is cut here, with a fade.</summary>
+    internal const double MaxSoundSeconds = 15;
 
     /// <summary>The built-in sounds in the order the menu lists them.</summary>
     internal static readonly string[] BuiltInSounds =
@@ -31,15 +37,22 @@ public partial class Main
 
     internal string SoundDirectory => Path.Join(ConfigDirectory, "sounds");
 
+    /// <summary>Converted copies of sounds that are not 16 bit WAV. Rebuilt when needed, safe to delete.</summary>
+    private string SoundCacheDirectory => Path.Join(ConfigDirectory, "sounds_converted");
+
     /// <summary>Every sound that can be picked: Classic, the built-in ones, then the player's own.</summary>
     internal List<string> SoundLibrary { get; private set; } = [];
 
-    /// <summary>Files in the sounds folder that are not WAV files, to tell the player.</summary>
+    /// <summary>The file to play for each sound of the library.</summary>
+    private Dictionary<string, string> _soundPaths = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Files that cannot be used, with the reason, to tell the player.</summary>
     internal List<string> RejectedSoundFiles { get; private set; } = [];
 
     internal static bool IsBuiltInSound(string name) => name == ClassicSoundName || BuiltInSounds.Contains(name, StringComparer.OrdinalIgnoreCase);
 
-    private void ReloadSoundLibrary()
+    /// <param name="usedCache">Collects the converted copies still needed, so the others can be removed</param>
+    private void ReloadSoundLibrary(HashSet<string> usedCache)
     {
         try
         {
@@ -77,21 +90,10 @@ public partial class Main
             }
 
             var rejected = new List<string>();
-            var found = new List<string>();
-            foreach (var path in Directory.EnumerateFiles(SoundDirectory))
-            {
-                var fileName = Path.GetFileName(path);
-                if (!fileName.EndsWith(".wav", StringComparison.OrdinalIgnoreCase) || !LooksLikeWav(path))
-                {
-                    rejected.Add(fileName);
-                    continue;
-                }
-
-                found.Add(Path.GetFileNameWithoutExtension(path));
-            }
-
-            var builtIn = BuiltInSounds.Where(x => found.Contains(x, StringComparer.OrdinalIgnoreCase));
-            var own = found.Where(x => !IsBuiltInSound(x)).OrderBy(x => x, StringComparer.CurrentCultureIgnoreCase);
+            var paths = ScanSoundFolder(SoundDirectory, usedCache, rejected);
+            var builtIn = BuiltInSounds.Where(paths.ContainsKey);
+            var own = paths.Keys.Where(x => !IsBuiltInSound(x)).OrderBy(x => x, StringComparer.CurrentCultureIgnoreCase);
+            _soundPaths = paths;
             SoundLibrary = [ClassicSoundName, .. builtIn, .. own];
             RejectedSoundFiles = rejected;
 
@@ -105,24 +107,179 @@ public partial class Main
         }
     }
 
-    /// <summary>A RIFF file of the WAVE kind; anything else (an mp3 renamed to .wav) cannot be played.</summary>
-    private static bool LooksLikeWav(string path)
+    /// <summary>
+    /// The sounds of a folder by name, each with the file to play. A WAV wins over another file of the same name.
+    /// Files still being converted are left out until they are ready; files that cannot be used go to <paramref name="rejected"/>.
+    /// </summary>
+    private Dictionary<string, string> ScanSoundFolder(string folder, HashSet<string> usedCache, List<string> rejected)
     {
-        try
+        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (!Directory.Exists(folder)) return result;
+
+        var files = Directory.EnumerateFiles(folder)
+            .OrderBy(x => !Path.GetExtension(x).Equals(".wav", StringComparison.OrdinalIgnoreCase))
+            .ThenBy(x => x, StringComparer.OrdinalIgnoreCase);
+        foreach (var path in files)
         {
-            using var stream = File.OpenRead(path);
-            Span<byte> header = stackalloc byte[12];
-            if (stream.Read(header) < 12) return false;
-            return header[..4].SequenceEqual("RIFF"u8) && header[8..12].SequenceEqual("WAVE"u8);
+            var fileName = Path.GetFileName(path);
+            if (fileName.EndsWith(".part", StringComparison.OrdinalIgnoreCase)) continue;
+            if (!AudioConverter.IsSupported(path))
+            {
+                rejected?.Add(fileName);
+                continue;
+            }
+
+            var name = Path.GetFileNameWithoutExtension(path);
+            if (result.ContainsKey(name)) continue;
+            var playable = PlayableSoundPath(path, usedCache, out var error);
+            if (playable != null) result[name] = playable;
+            else if (error != null) rejected?.Add($"{fileName} ({error})");
         }
-        catch
+
+        return result;
+    }
+
+    #region Conversion
+
+    private readonly object _conversionLock = new();
+    private readonly Dictionary<string, string> _conversionQueue = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (DateTime Written, string Error)> _conversionFailures = new(StringComparer.OrdinalIgnoreCase);
+    private int _converting;
+
+    /// <summary>Set by the converter when it is done; the next frame reads the sound folders again.</summary>
+    private volatile bool _soundsConverted;
+
+    internal int SoundConversionsPending
+    {
+        get
         {
-            return false;
+            lock (_conversionLock) return _conversionQueue.Count + (_converting != 0 ? 1 : 0);
         }
     }
 
+    /// <summary>
+    /// The file to play for a sound file: the file itself when it is a 16 bit WAV, else its converted copy. Null while the copy
+    /// is being made, or with <paramref name="error"/> when the file cannot be read; it is tried again once the file changes.
+    /// </summary>
+    private string PlayableSoundPath(string source, HashSet<string> usedCache, out string error)
+    {
+        error = null;
+        if (AudioConverter.IsPlainWav(source)) return source;
+
+        // the copy is named after the path and the time the file was written: an edited file gets a new copy (the player may keep
+        // the old one by its name), and the clock of the file never matters
+        var written = File.GetLastWriteTimeUtc(source);
+        var copy = Path.Join(SoundCacheDirectory,
+            $"{Path.GetFileNameWithoutExtension(source)}_{StableHash(Path.GetFullPath(source)):x8}_{written.Ticks:x}.wav");
+        usedCache?.Add(copy);
+        if (File.Exists(copy)) return copy;
+
+        lock (_conversionLock)
+        {
+            if (_conversionFailures.TryGetValue(source, out var failure) && failure.Written == written)
+            {
+                error = failure.Error;
+                return null;
+            }
+
+            _conversionQueue[source] = copy;
+        }
+
+        StartSoundConversion();
+        return null;
+    }
+
+    private void StartSoundConversion()
+    {
+        if (Interlocked.CompareExchange(ref _converting, 1, 0) != 0) return;
+        Task.Run(() =>
+        {
+            try
+            {
+                while (true)
+                {
+                    string source, copy;
+                    lock (_conversionLock)
+                    {
+                        if (_conversionQueue.Count == 0) break;
+                        (source, copy) = _conversionQueue.First();
+                        _conversionQueue.Remove(source);
+                    }
+
+                    var written = File.GetLastWriteTimeUtc(source);
+                    try
+                    {
+                        AudioConverter.ToWav(source, copy, MaxSoundSeconds);
+                        lock (_conversionLock) _conversionFailures.Remove(source);
+                    }
+                    catch (Exception ex)
+                    {
+                        lock (_conversionLock) _conversionFailures[source] = (written, ex.Message);
+                        LogError($"Unable to convert the sound {Path.GetFileName(source)}: {ex.Message}");
+                    }
+                }
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _converting, 0);
+                _soundsConverted = true;
+            }
+
+            // a file queued while the loop was ending
+            bool more;
+            lock (_conversionLock) more = _conversionQueue.Count > 0;
+            if (more) StartSoundConversion();
+        });
+    }
+
+    /// <summary>Called every frame: reads the folders again once converted sounds are ready.</summary>
+    private void UpdateSoundConversion()
+    {
+        if (!_soundsConverted) return;
+        _soundsConverted = false;
+        ReloadSoundList();
+    }
+
+    /// <summary>Removes converted copies whose source is gone or changed.</summary>
+    private void RemoveUnusedSoundCopies(HashSet<string> usedCache)
+    {
+        try
+        {
+            if (!Directory.Exists(SoundCacheDirectory)) return;
+            lock (_conversionLock)
+            {
+                if (_converting != 0 || _conversionQueue.Count > 0) return;
+            }
+
+            foreach (var file in Directory.EnumerateFiles(SoundCacheDirectory))
+            {
+                if (!usedCache.Contains(file)) File.Delete(file);
+            }
+        }
+        catch (Exception ex)
+        {
+            if (Settings.DebugSettings.EnableDebugLogging) LogError($"Unable to clean the converted sounds: {ex.Message}");
+        }
+    }
+
+    /// <summary>The same number for the same path in every run (string.GetHashCode changes from run to run).</summary>
+    private static uint StableHash(string text)
+    {
+        var hash = 2166136261u;
+        foreach (var c in text.ToLowerInvariant())
+        {
+            hash = (hash ^ c) * 16777619u;
+        }
+
+        return hash;
+    }
+
+    #endregion
+
     internal string SoundPath(string name) =>
-        name == ClassicSoundName ? Path.Join(ConfigDirectory, DefaultWav) : Path.Join(SoundDirectory, name + ".wav");
+        name == ClassicSoundName ? Path.Join(ConfigDirectory, DefaultWav)
+        : _soundPaths.TryGetValue(name, out var path) ? path
+        : Path.Join(SoundDirectory, name + ".wav");
 
     /// <summary>The chosen sound of a tier; the built-in one when the chosen file is gone.</summary>
     private string ChosenSoundPath(bool extraValuable)
@@ -134,7 +291,7 @@ public partial class Main
     }
 
     /// <summary>
-    /// Plays a sound file. A file the sound engine cannot read (an unusual WAV format) is reported instead of breaking the overlay.
+    /// Plays a sound file. A file the sound engine cannot read is reported instead of breaking the overlay.
     /// </summary>
     private void PlaySoundFile(string path)
     {
@@ -144,7 +301,7 @@ public partial class Main
         }
         catch (Exception ex)
         {
-            LogError($"Unable to play {Path.GetFileName(path)}: {ex.Message}. Save it as a 16 bit PCM WAV.");
+            LogError($"Unable to play {Path.GetFileName(path)}: {ex.Message}");
         }
     }
 

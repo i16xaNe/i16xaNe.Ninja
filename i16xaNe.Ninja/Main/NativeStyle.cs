@@ -130,6 +130,7 @@ public partial class Main
     {
         // panels, tooltips and drop alerts draw the icons whatever the strip mark is
         UpdateCurrencyIcons();
+        UpdateSoundConversion();
     }
 
     /// <summary>Whether the ExileApi font was built with Cyrillic glyphs. Without them Russian text is a row of question marks.</summary>

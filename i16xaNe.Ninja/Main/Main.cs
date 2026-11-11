@@ -98,13 +98,20 @@ public partial class Main : BaseSettingsPlugin<Settings.Settings>
             }
         }
 
-        ReloadSoundLibrary();
+        var usedCache = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        ReloadSoundLibrary(usedCache);
 
-        // sounds of single uniques: "Mageblood.wav" next to the settings
-        _soundFiles = Directory.EnumerateFiles(ConfigDirectory, "*.wav")
-            .Select(x => (Path.GetFileNameWithoutExtension(x), x))
-            .DistinctBy(x => x.Item1, StringComparer.InvariantCultureIgnoreCase)
-            .ToDictionary(x => x.Item1, x => x.x, StringComparer.InvariantCultureIgnoreCase);
+        // sounds of single uniques: "Mageblood.wav" or "Mageblood.mp3" next to the settings
+        try
+        {
+            _soundFiles = ScanSoundFolder(ConfigDirectory, usedCache, null);
+        }
+        catch (Exception ex)
+        {
+            LogError($"Unable to read the sounds of single uniques: {ex.Message}");
+        }
+
+        RemoveUnusedSoundCopies(usedCache);
     }
 
     public override void AreaChange(AreaInstance area)
