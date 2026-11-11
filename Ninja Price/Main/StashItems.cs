@@ -1,0 +1,122 @@
+using ExileCore.PoEMemory;
+using ExileCore.PoEMemory.Elements.InventoryElements;
+using ExileCore.Shared.Enums;
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace Ninja_Price.Main;
+
+/// <summary>
+/// The items of the open stash tab. ExileApi knows the layout of most tabs; for one it does not read
+/// (the Blight tab: no prices at all) the cells are found by walking the elements of the tab.
+/// </summary>
+public partial class Main
+{
+    private const int MaxCellSearchDepth = 10;
+    private const int MaxCellSearchNodes = 6000;
+
+    private List<NormalInventoryItem> GetVisibleStashItems()
+    {
+        var stash = StashPanel.VisibleStash;
+        if (stash == null) return [];
+
+        List<NormalInventoryItem> items = null;
+        try
+        {
+            items = stash.VisibleInventoryItems?.Where(x => x != null && x.Address != 0).ToList();
+        }
+        catch (Exception ex)
+        {
+            if (Settings.DebugSettings.EnableDebugLogging) LogError($"VisibleInventoryItems failed for {stash.InvType}: {ex.Message}");
+        }
+
+        if (items is { Count: > 0 }) return items;
+
+        // the Blight tab has no hidden parts, its cells may just not report themselves visible
+        var anyVisibility = IsSpecialStashTab(stash.InvType);
+        var found = FindItemCells(stash, !anyVisibility);
+        if (found.Count == 0 && stash.InventoryUIElement is { Address: not 0 } ui) found = FindItemCells(ui, !anyVisibility);
+        if (anyVisibility) found = found.Where(LiesInsideStash).ToList();
+        if (found.Count > 0 && Settings.DebugSettings.EnableDebugLogging)
+        {
+            LogMessage($"{stash.InvType}: ExileApi gave no items, {found.Count} found by walking the tab", 5);
+        }
+
+        return found;
+    }
+
+    /// <summary>Elements under <paramref name="root"/> that hold an item, only visible ones when <paramref name="visibleOnly"/>.</summary>
+    private static List<NormalInventoryItem> FindItemCells(Element root, bool visibleOnly)
+    {
+        var result = new List<NormalInventoryItem>();
+        var seen = new HashSet<long>();
+        var visited = 0;
+
+        void Walk(Element element, int depth)
+        {
+            if (depth > MaxCellSearchDepth || visited > MaxCellSearchNodes) return;
+            IList<Element> children;
+            try
+            {
+                children = element.Children;
+            }
+            catch
+            {
+                return;
+            }
+
+            if (children == null) return;
+            foreach (var child in children)
+            {
+                if (++visited > MaxCellSearchNodes) return;
+                if (child == null || child.Address == 0 || visibleOnly && !child.IsVisible) continue;
+                if (TryAsItemCell(child) is { } cell)
+                {
+                    if (seen.Add(cell.Address)) result.Add(cell);
+                    continue;
+                }
+
+                Walk(child, depth + 1);
+            }
+        }
+
+        Walk(root, 0);
+        return result;
+    }
+
+    private static NormalInventoryItem TryAsItemCell(Element element)
+    {
+        try
+        {
+            var cell = element.AsObject<NormalInventoryItem>();
+            var item = cell?.Item;
+            // anything that is not a real item entity reads as an invalid one or with a foreign path
+            return item is { IsValid: true } && item.Path?.StartsWith("Metadata/Items/", StringComparison.Ordinal) == true ? cell : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Tabs whose cells do not tell their visibility. Only the Blight tab: tabs with hidden sub tabs (fragments, maps, uniques)
+    /// keep their hidden items inside the stash too, so for them the visibility flag is the only way to tell.
+    /// </summary>
+    private static bool IsSpecialStashTab(InventoryType? type) => type == InventoryType.BlightStash;
+
+    private bool LiesInsideStash(Element element)
+    {
+        try
+        {
+            var stashRect = StashPanel.GetClientRectCache;
+            var rect = element.GetClientRectCache;
+            return rect.Width > 0 && stashRect.Contains(rect.Center);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+}

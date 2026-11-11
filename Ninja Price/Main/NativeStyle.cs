@@ -1,0 +1,858 @@
+using ExileCore.Shared.Enums;
+using ExileCore.Shared.Helpers;
+using ImGuiNET;
+using Ninja_Price.Settings;
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.Linq;
+using System.Numerics;
+using Color = SharpDX.Color;
+using RectangleF = SharpDX.RectangleF;
+
+namespace Ninja_Price.Main;
+
+/// <summary>
+/// Drawing primitives of the "native" price style: strips that melt into the item cell,
+/// tooltip-like value panels and plaques docked to ground labels.
+/// Everything is built from boxes, frames, gradients, circles, polygons and text.
+/// </summary>
+public partial class Main
+{
+    /// <summary>Every caption the overlay draws, in English and Russian.</summary>
+    private sealed class StyleLabels
+    {
+        public string TabValue { get; private init; }
+        public string MostValuable { get; private init; }
+        public string OnOfferCaption { get; private init; }
+        public string Cached { get; private init; }
+        public string Trade { get; private init; }
+        public string Theirs { get; private init; }
+        public string Yours { get; private init; }
+        public string Profit { get; private init; }
+        public string Loss { get; private init; }
+        public string Give { get; private init; }
+        public string Get { get; private init; }
+        public string Change7Days { get; private init; }
+        public string PerOne { get; private init; }
+        public string Owned { get; private init; }
+        public string TrappedStash { get; private init; }
+        public string Ritual { get; private init; }
+        public string Kingsmarch { get; private init; }
+        public string Mercenary { get; private init; }
+        public string Vendor { get; private init; }
+        public string Ultimatum { get; private init; }
+        public string WavesDone { get; private init; }
+        public string Earned { get; private init; }
+        public string NextWave { get; private init; }
+        public string LastRound { get; private init; }
+        public string IfYouPass { get; private init; }
+        public string FailNote { get; private init; }
+        public string DisenchantWindow { get; private init; }
+        public string MoveHint { get; private init; }
+        public string Chaos { get; private init; }
+        public string Divine { get; private init; }
+
+        public static readonly StyleLabels English = new()
+        {
+            TabValue = "TAB VALUE", MostValuable = "MOST VALUABLE", OnOfferCaption = "On offer", Cached = "cached",
+            Trade = "TRADE", Theirs = "Theirs", Yours = "Yours", Profit = "Profit", Loss = "Loss",
+            Give = "Give", Get = "Get", Change7Days = "Change in last 7 days", PerOne = "per one", Owned = "Owned",
+            TrappedStash = "TRAPPED STASH", Ritual = "RITUAL", Kingsmarch = "KINGSMARCH", Mercenary = "MERCENARY", Vendor = "VENDOR",
+            Ultimatum = "ULTIMATUM", WavesDone = "waves beaten", Earned = "Earned", NextWave = "Next wave",
+            LastRound = "Final round", IfYouPass = "If you beat it", FailNote = "Fail a wave and the earned rewards are lost",
+            DisenchantWindow = "Unique disenchant values",
+            MoveHint = "Drag to move, double click to put it back",
+            Chaos = "Chaos",
+            Divine = "Divine",
+        };
+
+        public static readonly StyleLabels Russian = new()
+        {
+            TabValue = "ЦЕННОСТЬ ВКЛАДКИ", MostValuable = "САМОЕ ЦЕННОЕ", OnOfferCaption = "На столе", Cached = "кэш",
+            Trade = "ОБМЕН", Theirs = "Их", Yours = "Ваше", Profit = "Выгода", Loss = "Убыток",
+            Give = "Отдаёте", Get = "Получаете", Change7Days = "Изменение за 7 дней", PerOne = "за шт.", Owned = "Есть",
+            TrappedStash = "СУНДУК С ЛОВУШКОЙ", Ritual = "РИТУАЛ", Kingsmarch = "КИНГСМАРШ", Mercenary = "НАЁМНИК", Vendor = "ТОРГОВЕЦ",
+            Ultimatum = "УЛЬТИМАТУМ", WavesDone = "пройдено волн", Earned = "Заработано", NextWave = "Следующая волна",
+            LastRound = "Последний раунд", IfYouPass = "Если пройдёте", FailNote = "Провал волны — потеря всех наград",
+            DisenchantWindow = "Ценность распыления уников",
+            MoveHint = "Тяните, чтобы передвинуть; двойной щелчок — вернуть на место",
+            Chaos = "Хаос",
+            Divine = "Бошечка",
+        };
+    }
+
+    private enum TooltipRowKind
+    {
+        Text,
+        Price,
+    }
+
+    /// <summary>
+    /// One line of the hovered item tooltip: free text, or a price: a caption on the left, the currency icon and the value in a column on the right.
+    /// </summary>
+    private readonly record struct TooltipRow(TooltipRowKind Kind, string Text, string Value = null, bool Divine = false, Color? ValueColor = null);
+
+    /// <summary>A Divine Orb priced in divines says nothing, so it is always shown in chaos.</summary>
+    private static bool IsDivineOrb(CustomItem item) => item?.BaseName == "Divine Orb";
+
+    private static readonly StashPriceOverlayLayout BottomInsideLayout = new() { Vertical = PriceOverlayVertical.Bottom, Edge = PriceOverlayEdge.Inside };
+    private static readonly StashPriceOverlayLayout TopInsideLayout = new() { Vertical = PriceOverlayVertical.Top, Edge = PriceOverlayEdge.Inside };
+
+    private readonly Stopwatch _styleStateTimer = Stopwatch.StartNew();
+    private bool _styleStateReady;
+
+    /// <summary>Chaos per divine, 0 while the price is unknown.</summary>
+    private double _divineValue;
+
+    private StyleLabels _labels = StyleLabels.English;
+
+    private void UpdateStyleFrameState()
+    {
+        if (_styleStateReady && _styleStateTimer.ElapsedMilliseconds < 2000) return;
+        _styleStateTimer.Restart();
+        _styleStateReady = true;
+
+        try
+        {
+            _divineValue = DivinePrice;
+        }
+        catch
+        {
+            _divineValue = 0;
+        }
+
+        _labels = UseRussianCaptions() ? StyleLabels.Russian : StyleLabels.English;
+    }
+
+    /// <summary>Things that are checked every frame but are cheap until there is something to do.</summary>
+    private void UpdateStyleEveryFrame()
+    {
+        if (ShowCurrencySymbol) UpdateCurrencyIcons();
+    }
+
+    /// <summary>Whether the ExileApi font was built with Cyrillic glyphs. Without them Russian text is a row of question marks.</summary>
+    private bool FontHasCyrillic()
+    {
+        try
+        {
+            var glyphRange = GameController.Settings.CoreSettings.FontSettings.FontGlyphRange.Value;
+            return glyphRange?.Contains("Cyrillic", StringComparison.OrdinalIgnoreCase) == true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>The language of the settings menu and of the panel captions.</summary>
+    private bool UseRussianCaptions()
+    {
+        switch (Settings.StyleSettings.Language.Value)
+        {
+            case StyleSettings.LanguageRussian:
+                return true;
+            case StyleSettings.LanguageEnglish:
+                return false;
+        }
+
+        // Auto: Russian for a Russian Windows or a Russian game client, and only when it can actually be rendered
+        return (CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "ru" || _clientUsesLocalNames) && FontHasCyrillic();
+    }
+
+    #region Tiers and colours
+
+    /// <summary>1 = normal, 2 = semi valuable, 3 = valuable, 4 = extra valuable. Thresholds come from VisualPriceSettings.</summary>
+    private int GetPriceTier(double chaosValue)
+    {
+        var v = Settings.VisualPriceSettings;
+        if (chaosValue >= v.ExtraValuableColorThreshold.Value) return 4;
+        if (chaosValue >= v.ValuableColorThreshold.Value) return 3;
+        if (chaosValue >= v.SemiValuableColorThreshold.Value) return 2;
+        return 1;
+    }
+
+    private Color TierTextColor(int tier)
+    {
+        var st = Settings.StyleSettings;
+        return tier switch
+        {
+            4 => st.ExtraValuableTextColor,
+            3 => st.ValuableTextColor,
+            2 => st.SemiValuableTextColor,
+            _ => st.NormalTextColor,
+        };
+    }
+
+    private static Color Alpha(Color c, float alpha) =>
+        new(c.R, c.G, c.B, (byte)Math.Clamp((int)MathF.Round(c.A * alpha), 0, 255));
+
+    private static Color Mix(Color a, Color b, float t) =>
+        new((byte)MathF.Round(a.R + (b.R - a.R) * t),
+            (byte)MathF.Round(a.G + (b.G - a.G) * t),
+            (byte)MathF.Round(a.B + (b.B - a.B) * t),
+            (byte)MathF.Round(a.A + (b.A - a.A) * t));
+
+    #endregion
+
+    #region Number formatting
+
+    private static string FormatCompact(double value, int maxDecimals)
+    {
+        if (double.IsNaN(value)) return "NaN";
+        var abs = Math.Abs(value);
+        if (double.IsInfinity(value) || abs >= 1e12) return value.ToString("0.#E+0", CultureInfo.InvariantCulture);
+
+        var decimals = abs >= 100 ? 0 : abs >= 10 ? Math.Min(maxDecimals, 1) : maxDecimals;
+        var format = decimals > 0 ? "#,##0." + new string('#', decimals) : "#,##0";
+        return Math.Round((decimal)value, decimals).ToString(format, CultureInfo.InvariantCulture).Replace(',', ' ');
+    }
+
+    private string FormatChaos(double chaosValue) => FormatCompact(chaosValue, Settings.VisualPriceSettings.SignificantDigits.Value);
+
+    /// <summary>The number to print and whether it is expressed in divines.</summary>
+    /// <param name="chaosValue">The price</param>
+    /// <param name="allowDivines">False for Divine Orbs: they are always shown in chaos</param>
+    private (string Text, bool InDivines) FormatPrice(double chaosValue, bool allowDivines = true)
+    {
+        var st = Settings.StyleSettings;
+        if (allowDivines && st.ShowExpensiveInDivines && _divineValue > 0 && chaosValue >= _divineValue * st.DivineSwitchThreshold)
+        {
+            return (FormatCompact(chaosValue / _divineValue, 1), true);
+        }
+
+        return (FormatChaos(chaosValue), false);
+    }
+
+    private const string DivineLetter = "D";
+    private const string ChaosLetter = "C";
+
+    /// <summary>The currency icon (or the drawn disc / diamond until the icons are in) next to a price.</summary>
+    private bool ShowCurrencySymbol => Settings.StyleSettings.CurrencyMark.Value != StyleSettings.MarkLetter;
+
+    /// <summary>The D or C after a price.</summary>
+    private bool ShowCurrencyLetter => Settings.StyleSettings.CurrencyMark.Value != StyleSettings.MarkSymbol;
+
+    /// <summary>"D" or "C", or nothing when the currency is told by the symbol alone.</summary>
+    private string CurrencyLetter(bool divine) => ShowCurrencyLetter ? divine ? DivineLetter : ChaosLetter : "";
+
+
+    #endregion
+
+    #region Shapes
+
+    private static Vector2 Snap(float x, float y) => new(MathF.Round(x), MathF.Round(y));
+
+    private void FillVertical(RectangleF r, Color top, Color bottom) =>
+        Graphics.DrawRectFilledMultiColor(new Vector2(r.Left, r.Top), new Vector2(r.Right, r.Bottom), top, top, bottom, bottom);
+
+    private void FillHorizontal(RectangleF r, Color left, Color right) =>
+        Graphics.DrawRectFilledMultiColor(new Vector2(r.Left, r.Top), new Vector2(r.Right, r.Bottom), left, right, right, left);
+
+    /// <summary>A line that fades out towards both ends.</summary>
+    private void DrawFadingLine(float left, float right, float y, Color color)
+    {
+        var mid = (left + right) / 2f;
+        var clear = Alpha(color, 0);
+        FillHorizontal(new RectangleF(left, y, mid - left, 1), clear, color);
+        FillHorizontal(new RectangleF(mid, y, right - mid, 1), color, clear);
+    }
+
+    private void DrawDiamond(Vector2 center, float size, Color color)
+    {
+        var r = size / 2f;
+        Graphics.DrawConvexPolyFilled(
+        [
+            center with { Y = center.Y - r },
+            center with { X = center.X + r },
+            center with { Y = center.Y + r },
+            center with { X = center.X - r },
+        ], color);
+    }
+
+    /// <summary>Chaos is a disc, divine is a diamond.</summary>
+    private void DrawCurrencyGlyph(Vector2 center, float size, bool divine, Color color)
+    {
+        if (divine)
+        {
+            DrawDiamond(center, size + 1, color);
+        }
+        else
+        {
+            Graphics.DrawCircleFilled(center, size / 2f, color, 12);
+        }
+    }
+
+    private static float GlyphSizeFor(float textHeight) => Math.Clamp(MathF.Round(textHeight * 0.45f), 5f, 12f);
+
+    #endregion
+
+    #region Item strip
+
+    /// <summary>
+    /// The price strip of one item.
+    /// </summary>
+    /// <param name="itemBox">The item cell, framed when the item is extra valuable</param>
+    /// <param name="strip">Where the strip goes, already placed according to <paramref name="layout"/></param>
+    /// <param name="layout">Tells which edge of the strip touches the item art</param>
+    /// <param name="tierValue">Chaos value that picks the colour tier</param>
+    /// <param name="shownValue">Chaos value that is printed</param>
+    /// <param name="textOverride">Replaces the tier text colour, used for the unit value hint</param>
+    /// <param name="allowDivines">False for Divine Orbs</param>
+    private void DrawPriceStrip(RectangleF itemBox, RectangleF strip, StashPriceOverlayLayout layout, double tierValue, double shownValue, Color? textOverride = null,
+        bool allowDivines = true)
+    {
+        var st = Settings.StyleSettings;
+        var tier = GetPriceTier(tierValue);
+        var inside = layout.Edge == PriceOverlayEdge.Inside;
+        // the strip edge that faces the item art
+        var artEdgeIsTop = layout.Vertical == PriceOverlayVertical.Bottom;
+        var artEdgeY = artEdgeIsTop ? strip.Top : strip.Bottom - 1;
+        var gold = st.GoldAccentColor.Value;
+
+        if (tier == 4)
+        {
+            FillVertical(strip, st.PlateTopColor, st.PlateBottomColor);
+            if (inside)
+            {
+                Graphics.DrawBox(new RectangleF(strip.Left, artEdgeY, strip.Width, 1), gold);
+            }
+            else
+            {
+                Graphics.DrawFrame(strip, gold, 1);
+            }
+
+            if (st.FrameExtraValuableItems)
+            {
+                Graphics.DrawFrame(itemBox, Mix(gold, Color.Black, 0.25f), 1);
+                Graphics.DrawFrame(new RectangleF(itemBox.X + 1, itemBox.Y + 1, itemBox.Width - 2, itemBox.Height - 2), Alpha(st.ExtraValuableTextColor, 0.2f), 1);
+            }
+        }
+        else
+        {
+            var dark = st.StripBackgroundColor.Value;
+            if (inside)
+            {
+                // melt into the cell: the part next to the art fades out
+                var fade = MathF.Round(strip.Height * 0.45f);
+                var fadeRect = new RectangleF(strip.Left, artEdgeIsTop ? strip.Top : strip.Bottom - fade, strip.Width, fade);
+                var solidRect = new RectangleF(strip.Left, artEdgeIsTop ? strip.Top + fade : strip.Top, strip.Width, strip.Height - fade);
+                var clear = Alpha(dark, 0);
+                FillVertical(fadeRect, artEdgeIsTop ? clear : dark, artEdgeIsTop ? dark : clear);
+                Graphics.DrawBox(solidRect, dark);
+            }
+            else
+            {
+                Graphics.DrawBox(strip, dark);
+            }
+
+            if (tier >= 2)
+            {
+                DrawFadingLine(strip.Left, strip.Right, artEdgeY, Alpha(TierTextColor(tier), tier == 3 ? 0.9f : 0.4f));
+            }
+
+            if (st.OutlineAllPrices)
+            {
+                if (inside)
+                {
+                    // inside the cell the game's own frame is around it already: only the edge towards the art
+                    if (tier < 2) DrawFadingLine(strip.Left, strip.Right, artEdgeY, Alpha(st.NormalTextColor, 0.3f));
+                }
+                else
+                {
+                    // outside the cell the strip stands on its own: a frame that grows with the price
+                    Graphics.DrawFrame(strip, tier switch
+                    {
+                        3 => Alpha(Mix(gold, Color.Black, 0.1f), 0.8f),
+                        2 => Alpha(st.SemiValuableTextColor, 0.45f),
+                        _ => Alpha(st.PanelBorderColor, 0.8f),
+                    }, 1);
+                }
+            }
+        }
+
+        var textColor = textOverride ?? TierTextColor(tier);
+        var (text, inDivines) = FormatPrice(shownValue, allowDivines);
+        text += CurrencyLetter(inDivines);
+        var textSize = Graphics.MeasureText(text);
+        // the icon must stay inside the strip
+        var glyph = Math.Min(MarkSizeFor(textSize.Y), strip.Height - 2);
+        const float gap = 3f;
+        var contentWidth = glyph + gap + textSize.X;
+        // the symbol is the first thing to go when the cell is too narrow
+        var showGlyph = ShowCurrencySymbol && contentWidth <= strip.Width - 2;
+        if (!showGlyph) contentWidth = textSize.X;
+
+        var x = strip.Center.X - contentWidth / 2f;
+        if (showGlyph)
+        {
+            DrawCurrencyMark(Snap(x + glyph / 2f, strip.Center.Y), glyph, inDivines, textColor);
+            x += glyph + gap;
+        }
+
+        if (tier == 4 && (strip.Width - contentWidth) / 2f >= 13)
+        {
+            DrawDiamond(Snap(strip.Left + 7, strip.Center.Y), 5, gold);
+            DrawDiamond(Snap(strip.Right - 7, strip.Center.Y), 5, gold);
+        }
+
+        Graphics.DrawText(text, Snap(x, strip.Center.Y - textSize.Y / 2f), textColor);
+    }
+
+    #endregion
+
+    #region Plaque and panel
+
+    private float PlaqueHeight => MathF.Round(Graphics.MeasureText("0").Y + 8f);
+
+    /// <summary>A one line total: [caption] icon chaos | icon divine. Anchored by its top right or its top left corner.</summary>
+    private void DrawTotalPlaque(Vector2 anchor, bool anchorIsTopRight, string caption, double chaosValue)
+    {
+        var st = Settings.StyleSettings;
+        const float padX = 9f, gap = 5f, separatorGap = 9f;
+
+        var chaosText = FormatChaos(chaosValue);
+        var hasDivine = _divineValue > 0;
+        var divineText = hasDivine ? FormatCompact(chaosValue / _divineValue, 1) : null;
+        var hasCaption = !string.IsNullOrEmpty(caption);
+
+        var chaosSize = Graphics.MeasureText(chaosText);
+        var divineSize = hasDivine ? Graphics.MeasureText(divineText) : default;
+        var captionSize = hasCaption ? Graphics.MeasureText(caption) : default;
+        var height = PlaqueHeight;
+        var mark = Math.Min(MarkSizeFor(chaosSize.Y), height - 4);
+
+        var width = padX * 2 + mark + gap + chaosSize.X;
+        if (hasCaption) width += captionSize.X + gap + 3;
+        if (hasDivine) width += separatorGap * 2 + 1 + mark + gap + divineSize.X;
+        width = MathF.Round(width);
+
+        var rect = new RectangleF(MathF.Round(anchorIsTopRight ? anchor.X - width : anchor.X), MathF.Round(anchor.Y), width, height);
+        Graphics.DrawBox(rect, st.PanelBackgroundColor);
+        Graphics.DrawFrame(rect, st.PanelBorderColor, 1);
+
+        var x = rect.Left + padX;
+        var centerY = rect.Center.Y;
+        var textY = centerY - chaosSize.Y / 2f;
+        if (hasCaption)
+        {
+            Graphics.DrawText(caption, Snap(x, textY), st.NormalTextColor);
+            x += captionSize.X + gap + 3;
+        }
+
+        DrawCurrencyMark(Snap(x + mark / 2f, centerY), mark, false, st.SemiValuableTextColor);
+        x += mark + gap;
+        Graphics.DrawText(chaosText, Snap(x, textY), st.SemiValuableTextColor);
+        x += chaosSize.X;
+
+        if (hasDivine)
+        {
+            x += separatorGap;
+            Graphics.DrawBox(new RectangleF(MathF.Round(x), MathF.Round(centerY - 5), 1, 10), Alpha(st.PanelBorderColor, 0.7f));
+            x += 1 + separatorGap;
+            DrawCurrencyMark(Snap(x + mark / 2f, centerY), mark, true, st.ValuableTextColor);
+            x += mark + gap;
+            Graphics.DrawText(divineText, Snap(x, textY), st.ValuableTextColor);
+        }
+    }
+
+    private string FitText(string text, float maxWidth)
+    {
+        if (string.IsNullOrEmpty(text) || Graphics.MeasureText(text).X <= maxWidth) return text ?? "";
+        var length = text.Length;
+        while (length > 3 && Graphics.MeasureText(text[..length] + "..").X > maxWidth)
+        {
+            length--;
+        }
+
+        return text[..length].TrimEnd() + "..";
+    }
+
+    private void DrawPanelRule(float left, float right, float centerY)
+    {
+        var st = Settings.StyleSettings;
+        var centerX = MathF.Round((left + right) / 2f);
+        var y = MathF.Round(centerY);
+        var line = st.PanelBorderColor.Value;
+        var clear = Alpha(line, 0);
+        FillHorizontal(new RectangleF(left, y, centerX - 8 - left, 1), clear, line);
+        FillHorizontal(new RectangleF(centerX + 8, y, right - centerX - 8, 1), line, clear);
+        DrawDiamond(new Vector2(centerX, y + 0.5f), 6, Mix(st.GoldAccentColor, Color.Black, 0.2f));
+    }
+
+    /// <summary>Distance between the outer border of a panel and its inner hairline frame.</summary>
+    private const float PanelInset = 3f;
+
+    /// <summary>Background and the double border shared by every panel, with gold corner studs.</summary>
+    private void DrawPanelChrome(RectangleF outer)
+    {
+        var st = Settings.StyleSettings;
+        Graphics.DrawBox(outer, st.PanelBackgroundColor);
+        Graphics.DrawFrame(outer, st.PanelBorderColor, 1);
+        Graphics.DrawFrame(new RectangleF(outer.X + PanelInset, outer.Y + PanelInset, outer.Width - PanelInset * 2, outer.Height - PanelInset * 2),
+            Alpha(st.PanelBorderColor, 0.45f), 1);
+        var stud = Mix(st.GoldAccentColor, Color.Black, 0.1f);
+        DrawDiamond(new Vector2(outer.Left + 0.5f, outer.Top + 0.5f), 7, stud);
+        DrawDiamond(new Vector2(outer.Right - 0.5f, outer.Top + 0.5f), 7, stud);
+        DrawDiamond(new Vector2(outer.Left + 0.5f, outer.Bottom - 0.5f), 7, stud);
+        DrawDiamond(new Vector2(outer.Right - 0.5f, outer.Bottom - 0.5f), 7, stud);
+    }
+
+    /// <summary>The stash tab value: chaos and divines in large print, then the most valuable items.</summary>
+    private void DrawValuePanel(Vector2 pos, string title, double chaosValue, IReadOnlyList<CustomItem> topValueItems, bool drawBackground)
+    {
+        var rows = new List<PanelRow>
+        {
+            PanelRow.Header(title),
+            PanelRow.Line(),
+            PanelRow.Price(_labels.Chaos, chaosValue, PriceMode.Chaos, big: true),
+        };
+        if (_divineValue > 0) rows.Add(PanelRow.Price(_labels.Divine, chaosValue, PriceMode.Divine, big: true));
+        AddTopItems(rows, topValueItems.ToList());
+        DrawPanel(pos, PanelPlacement.TopLeft, rows, drawBackground, moveId: "stash");
+    }
+
+    #endregion
+
+    #region Trade panel
+
+    /// <summary>
+    /// Both sides of a trade and the difference between them, in chaos and in divines. Anchored by the middle of its left edge.
+    /// </summary>
+    private void DrawTradePanel(Vector2 leftCenter, double theirs, double yours)
+    {
+        var st = Settings.StyleSettings;
+        var diff = theirs - yours;
+        var diffColor = diff switch
+        {
+            > 0 => st.ProfitColor.Value,
+            < 0 => st.LossColor.Value,
+            0 => st.NormalTextColor.Value,
+            _ => Color.Purple,
+        };
+
+        var rows = new List<PanelRow>
+        {
+            PanelRow.Header(_labels.Trade),
+            PanelRow.Line(),
+            PanelRow.Both(_labels.Theirs, theirs),
+            PanelRow.Both(_labels.Yours, yours),
+            PanelRow.Line(),
+            PanelRow.Both(diff < 0 ? _labels.Loss : _labels.Profit, diff, diffColor, signed: true),
+        };
+        DrawPanel(leftCenter, PanelPlacement.LeftCenter, rows, moveId: "trade");
+    }
+
+    #endregion
+
+    #region Hovered item tooltip
+
+    /// <summary>
+    /// The price tooltip of the hovered item. It stays an ImGui tooltip, so it keeps following the cursor and sizing itself,
+    /// only its look is replaced: panel colours, double border, rules with a diamond and currency marks on the price lines.
+    /// </summary>
+    private void DrawPriceTooltip(List<List<TooltipRow>> sections, double tierValue, bool showChangeLine)
+    {
+        var st = Settings.StyleSettings;
+        var tier = GetPriceTier(tierValue);
+        var labelColor = st.NormalTextColor.Value;
+        var textColor = Mix(st.NormalTextColor, st.SemiValuableTextColor, 0.6f);
+        var chaosColor = tier == 1 ? st.SemiValuableTextColor.Value : TierTextColor(tier);
+        var divineColor = tier == 4 ? st.ExtraValuableTextColor.Value : st.ValuableTextColor.Value;
+        var border = st.PanelBorderColor.Value;
+        const float padX = 13f, padY = 10f;
+
+        ImGui.PushStyleColor(ImGuiCol.PopupBg, st.PanelBackgroundColor.Value.ToImgui());
+        ImGui.PushStyleColor(ImGuiCol.Border, border.ToImgui());
+        ImGui.PushStyleColor(ImGuiCol.Text, textColor.ToImgui());
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(padX, padY));
+        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new Vector2(6, 5));
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, 0f);
+        ImGui.PushStyleVar(ImGuiStyleVar.PopupRounding, 0f);
+        ImGui.PushStyleVar(ImGuiStyleVar.PopupBorderSize, 1f);
+        try
+        {
+            if (!ImGui.BeginTooltip()) return;
+
+            var drawList = ImGui.GetWindowDrawList();
+            var windowPos = ImGui.GetWindowPos();
+            var windowSize = ImGui.GetWindowSize();
+            var lineHeight = ImGui.GetTextLineHeight();
+            // the tooltip is a panel: prices carry the currency icon, never a letter
+            const bool symbols = true;
+            var mark =IconsReady ? Math.Min(MarkSizeFor(lineHeight), lineHeight + 3) : GlyphSizeFor(lineHeight) + 1;
+
+            // one value column for the whole tooltip, just past the widest caption.
+            // SameLine counts from the window edge, the content starts after the padding: GetCursorStartPos has both.
+            var captionWidth = 0f;
+            foreach (var section in sections)
+            {
+                foreach (var row in section)
+                {
+                    if (row.Kind == TooltipRowKind.Price) captionWidth = Math.Max(captionWidth, ImGui.CalcTextSize(row.Text).X);
+                }
+            }
+
+            var valueColumn = ImGui.GetCursorStartPos().X + captionWidth + 22;
+
+            // the inner hairline frame lies in the window padding, outside of the content clip rectangle
+            drawList.PushClipRectFullScreen();
+            drawList.AddRect(windowPos + new Vector2(PanelInset), windowPos + windowSize - new Vector2(PanelInset), Alpha(border, 0.45f).ToImgui());
+            drawList.PopClipRect();
+
+            void Text(Color color, string text)
+            {
+                ImGui.PushStyleColor(ImGuiCol.Text, color.ToImgui());
+                ImGui.TextUnformatted(text);
+                ImGui.PopStyleColor();
+            }
+
+            void Rule()
+            {
+                var y = MathF.Round(ImGui.GetCursorScreenPos().Y + 4);
+                var left = windowPos.X + padX;
+                var right = windowPos.X + windowSize.X - padX;
+                if (right - left > 28)
+                {
+                    var centerX = MathF.Round((left + right) / 2f);
+                    var line = border.ToImgui();
+                    var clear = Alpha(border, 0).ToImgui();
+                    drawList.AddRectFilledMultiColor(new Vector2(left, y), new Vector2(centerX - 8, y + 1), clear, line, line, clear);
+                    drawList.AddRectFilledMultiColor(new Vector2(centerX + 8, y), new Vector2(right, y + 1), line, clear, clear, line);
+                    var c = new Vector2(centerX, y + 0.5f);
+                    drawList.AddQuadFilled(c with { Y = c.Y - 3 }, c with { X = c.X + 3 }, c with { Y = c.Y + 3 }, c with { X = c.X - 3 },
+                        Mix(st.GoldAccentColor, Color.Black, 0.2f).ToImgui());
+                }
+
+                // reserves the height only, so the rule never widens the tooltip
+                ImGui.Dummy(new Vector2(1, 9));
+            }
+
+            void Mark(bool divine)
+            {
+                var cursor = ImGui.GetCursorScreenPos();
+                var c = new Vector2(MathF.Round(cursor.X + mark / 2f), MathF.Round(cursor.Y + lineHeight / 2f));
+                var icon = divine ? _divineIcon : _chaosIcon;
+                if (icon.Ready)
+                {
+                    var half = mark / 2f;
+                    drawList.AddImage(icon.TextureId, c - new Vector2(half), c + new Vector2(half));
+                }
+                else
+                {
+                    var markColor = (divine ? st.ValuableTextColor.Value : labelColor).ToImgui();
+                    if (divine)
+                    {
+                        var r = (mark + 1) / 2f;
+                        drawList.AddQuadFilled(c with { Y = c.Y - r }, c with { X = c.X + r }, c with { Y = c.Y + r }, c with { X = c.X - r }, markColor);
+                    }
+                    else
+                    {
+                        drawList.AddCircleFilled(c, mark / 2f, markColor, 12);
+                    }
+                }
+
+                ImGui.Dummy(new Vector2(mark, lineHeight));
+                ImGui.SameLine(0, 5);
+            }
+
+            void PriceRow(TooltipRow row)
+            {
+                Text(labelColor, row.Text);
+                ImGui.SameLine(valueColumn);
+                if (symbols) Mark(row.Divine);
+                Text(row.ValueColor ?? (row.Divine ? divineColor : chaosColor), row.Value);
+            }
+
+            var hasSections = sections.Count > 0;
+            if (showChangeLine)
+            {
+                var change = HoveredItem.PriceData.ChangeInLast7Days;
+                var sparkline = Settings.HoveredItemSettings.Sparkline;
+                Text(labelColor, _labels.Change7Days);
+                ImGui.SameLine(0, 8);
+                Text(change > 0 ? sparkline.UpTrendColor.Value : change < 0 ? sparkline.DownTrendColor.Value : textColor, $"{change:+#;-#;0}%");
+                if (sparkline.Enabled)
+                {
+                    ImGui.SameLine();
+                    DrawInlineSparkline(HoveredItem.PriceData.ChangeSparkline7Days, sparkline);
+                }
+
+                if (hasSections) Rule();
+            }
+
+            for (var i = 0; i < sections.Count; i++)
+            {
+                if (i > 0) Rule();
+                foreach (var row in sections[i])
+                {
+                    if (row.Kind == TooltipRowKind.Price)
+                    {
+                        PriceRow(row);
+                    }
+                    else
+                    {
+                        ImGui.TextUnformatted(row.Text);
+                    }
+                }
+            }
+
+            ImGui.EndTooltip();
+        }
+        finally
+        {
+            ImGui.PopStyleVar(5);
+            ImGui.PopStyleColor(3);
+        }
+    }
+
+    #endregion
+
+    #region Ground
+
+    /// <summary>One piece of a price line: a number with its currency (drawn with the currency mark in front), or a plain separator.</summary>
+    private readonly record struct PriceSegment(string Text, bool? Divine);
+
+    /// <summary>
+    /// The price of an item as segments: one number, or "min - max" for an unidentified unique that can be one of several,
+    /// each end with its own currency, so "1 chaos - 8 divine" reads with two icons instead of letters.
+    /// </summary>
+    private List<PriceSegment> PriceSegments(double minChaos, double maxChaos, bool allowDivines, bool letters)
+    {
+        PriceSegment Part(double chaos)
+        {
+            var (text, inDivines) = FormatPrice(chaos, allowDivines);
+            return new PriceSegment(text + (letters ? inDivines ? DivineLetter : ChaosLetter : ""), inDivines);
+        }
+
+        var high = Part(maxChaos);
+        if (maxChaos <= minChaos) return [Part(minChaos)];
+        var low = Part(minChaos);
+        return low == high ? [high] : [low, new PriceSegment("-", null), high];
+    }
+
+    /// <summary>Width of a segment line at the current text scale.</summary>
+    private float SegmentsWidth(List<PriceSegment> segments, float mark, bool marks, float markGap, float partGap)
+    {
+        var width = 0f;
+        for (var i = 0; i < segments.Count; i++)
+        {
+            if (i > 0) width += partGap;
+            if (marks && segments[i].Divine != null) width += mark + markGap;
+            width += Graphics.MeasureText(segments[i].Text).X;
+        }
+
+        return width;
+    }
+
+    /// <summary>Draws a segment line at the current text scale, starting at <paramref name="x"/>, centred on <paramref name="centerY"/>.</summary>
+    /// <param name="skipMarks">Leave room for the marks without drawing them: for a text shadow under the line</param>
+    private void DrawSegments(List<PriceSegment> segments, float x, float centerY, float mark, bool marks, float markGap, float partGap,
+        Color color, Color separatorColor, bool skipMarks = false)
+    {
+        var textHeight = Graphics.MeasureText("0").Y;
+        for (var i = 0; i < segments.Count; i++)
+        {
+            if (i > 0) x += partGap;
+            var segment = segments[i];
+            if (marks && segment.Divine is { } divine)
+            {
+                if (!skipMarks) DrawCurrencyMark(Snap(x + mark / 2f, centerY), mark, divine, color);
+                x += mark + markGap;
+            }
+
+            Graphics.DrawText(segment.Text, Snap(x, centerY - textHeight / 2f), segment.Divine == null ? separatorColor : color);
+            x += Graphics.MeasureText(segment.Text).X;
+        }
+    }
+
+    /// <summary>
+    /// A plaque docked to a ground label: on its right, or on its left when the right side would cover another label
+    /// or another plaque more. A range is printed when the item can be one of several uniques.
+    /// </summary>
+    /// <param name="obstacles">Labels and plaques already on the screen; the chosen place is added to it</param>
+    /// <returns>The plaque</returns>
+    private RectangleF DrawGroundPrice(RectangleF label, double minChaos, double maxChaos, bool allowDivines = true, List<RectangleF> obstacles = null)
+    {
+        var st = Settings.StyleSettings;
+        var tier = GetPriceTier(Math.Max(minChaos, maxChaos));
+        var textColor = TierTextColor(tier);
+        var gold = st.GoldAccentColor.Value;
+        var marks = ShowCurrencySymbol;
+        var segments = PriceSegments(minChaos, maxChaos, allowDivines, ShowCurrencyLetter);
+
+        // never let the text grow taller than the label it is docked to
+        var baseLineHeight = Math.Max(1f, Graphics.MeasureText("0").Y);
+        var fit = (label.Height - 4f) / baseLineHeight;
+        var scale = Math.Clamp(Math.Min(Settings.GroundItemSettings.GroundPriceTextScale.Value, fit), 0.5f, 3f);
+
+        using (Graphics.SetTextScale(scale))
+        {
+            const float padX = 7f, markGap = 4f, partGap = 5f;
+            var textHeight = Graphics.MeasureText("0").Y;
+            var mark = marks ? Math.Min(MarkSizeFor(textHeight), label.Height - 4) : 0f;
+            var width = MathF.Round(padX * 2 + SegmentsWidth(segments, mark, marks, markGap, partGap));
+            var right = new RectangleF(label.Right - 1, label.Top, width, label.Height);
+            var left = new RectangleF(label.Left - width + 1, label.Top, width, label.Height);
+            var plaque = PickFreeSide(right, left, label, obstacles);
+
+            if (tier == 4)
+            {
+                FillVertical(plaque, st.PlateTopColor, st.PlateBottomColor);
+            }
+            else
+            {
+                Graphics.DrawBox(plaque, tier == 3 ? Mix(st.PanelBackgroundColor, st.ValuableTextColor, 0.06f) : st.PanelBackgroundColor.Value);
+            }
+
+            var border = tier switch
+            {
+                4 => gold,
+                3 => Mix(gold, Color.Black, 0.1f),
+                2 => Alpha(st.SemiValuableTextColor, 0.5f),
+                _ => st.PanelBorderColor.Value,
+            };
+            Graphics.DrawFrame(plaque, border, 1);
+
+            if (tier == 4 && st.FrameExtraValuableItems)
+            {
+                var both = RectangleF.Union(label, plaque);
+                Graphics.DrawFrame(new RectangleF(both.Left - 3, both.Top - 3, both.Width + 6, both.Height + 6), gold, 1);
+            }
+
+            DrawSegments(segments, plaque.Left + padX, plaque.Center.Y, mark, marks, markGap, partGap, textColor, st.NormalTextColor);
+            obstacles?.Add(plaque);
+            return plaque;
+        }
+    }
+
+    /// <summary>The side that covers the least of the other labels and plaques; the right one when it is free or nothing is better.</summary>
+    private static RectangleF PickFreeSide(RectangleF right, RectangleF left, RectangleF own, List<RectangleF> obstacles)
+    {
+        if (obstacles == null || obstacles.Count == 0) return right;
+        var display = ImGui.GetIO().DisplaySize;
+
+        float Covered(RectangleF candidate)
+        {
+            // off the screen counts as fully covered
+            if (candidate.Left < 0 || candidate.Right > display.X) return float.MaxValue;
+            var total = 0f;
+            foreach (var other in obstacles)
+            {
+                if (other.Equals(own)) continue;
+                var w = Math.Min(candidate.Right, other.Right) - Math.Max(candidate.Left, other.Left);
+                var h = Math.Min(candidate.Bottom, other.Bottom) - Math.Max(candidate.Top, other.Top);
+                if (w > 0 && h > 0) total += w * h;
+            }
+
+            return total;
+        }
+
+        var onRight = Covered(right);
+        if (onRight <= 0) return right;
+        return Covered(left) < onRight ? left : right;
+    }
+
+    #endregion
+}
