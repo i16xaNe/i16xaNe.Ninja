@@ -21,7 +21,6 @@ public partial class Main
 {
     private sealed class DropAlert
     {
-        public uint WorldId;
         public string Name;
         public double MinChaos;
         public double MaxChaos;
@@ -36,21 +35,25 @@ public partial class Main
     /// <summary>Grid units. Picking an item up means standing next to it; an item removed from farther away just went out of range.</summary>
     private const float PickupDistance = 35f;
 
-
     private readonly object _dropAlertLock = new();
     private readonly Dictionary<uint, DropAlert> _dropAlerts = new();
 
-    private static float Pulse(float hertz) => 0.5f + 0.5f * MathF.Sin(Environment.TickCount64 / 1000f * MathF.Tau * hertz);
+    /// <summary>Ground items of this area whose banner is done: picked up, or cleared with the key.</summary>
+    private readonly HashSet<uint> _dismissedDrops = [];
+
+    // wrapped to an hour in double first: as a float the tick count loses its milliseconds after a few days of uptime and the pulse stutters
+    private static float Pulse(float hertz) => 0.5f + 0.5f * (float)Math.Sin(Environment.TickCount64 % 3_600_000 / 1000.0 * Math.Tau * hertz);
 
     #region Tracking
 
     private void TrackDropAlert(CustomItem item, Entity worldEntity)
     {
         var settings = Settings.DropAlertSettings;
-        if (!settings.Enabled || worldEntity is not { IsValid: true } || item.PriceData.MaxChaosValue < settings.MinValue) return;
+        if (!settings.Enabled || worldEntity is not { IsValid: true } || item.PriceData.MaxChaosValue < Threshold(settings.From)) return;
 
         lock (_dropAlertLock)
         {
+            if (_dismissedDrops.Contains(worldEntity.Id)) return;
             if (_dropAlerts.TryGetValue(worldEntity.Id, out var known))
             {
                 known.Far = false;
@@ -59,7 +62,6 @@ public partial class Main
 
             _dropAlerts[worldEntity.Id] = new DropAlert
             {
-                WorldId = worldEntity.Id,
                 Name = DropName(item),
                 MinChaos = item.PriceData.MinChaosValue,
                 MaxChaos = item.PriceData.MaxChaosValue,
@@ -92,7 +94,9 @@ public partial class Main
             var standingNext = player is { IsValid: true } && Vector2.Distance(player.GridPosNum, alert.Grid) <= PickupDistance;
             if (standingNext)
             {
+                // picked up: a label still on screen for a frame must not start the banner again
                 _dropAlerts.Remove(entity.Id);
+                _dismissedDrops.Add(entity.Id);
             }
             else
             {
@@ -163,9 +167,24 @@ public partial class Main
         lock (_dropAlertLock) _soundPlayedTracker.Clear();
     }
 
+    /// <summary>The clear key: the banners go, and the items still lying there do not bring them back.</summary>
     private void ClearDropAlerts()
     {
-        lock (_dropAlertLock) _dropAlerts.Clear();
+        lock (_dropAlertLock)
+        {
+            _dismissedDrops.UnionWith(_dropAlerts.Keys);
+            _dropAlerts.Clear();
+        }
+    }
+
+    /// <summary>A new area: entity ids start over, so nothing of the old one is kept.</summary>
+    private void ResetDropAlerts()
+    {
+        lock (_dropAlertLock)
+        {
+            _dropAlerts.Clear();
+            _dismissedDrops.Clear();
+        }
     }
 
     #endregion
@@ -544,7 +563,7 @@ public partial class Main
         var settings = Settings.GroundItemSettings;
         if (!settings.HighlightBestDrop) return null;
         return items
-            .Where(x => x.Type == GroundItemProcessingType.WorldItem && x.Item.PriceData.MaxChaosValue >= settings.HighlightMinValue)
+            .Where(x => x.Type == GroundItemProcessingType.WorldItem && x.Item.PriceData.MaxChaosValue >= Threshold(settings.HighlightFrom))
             .MaxBy(x => x.Item.PriceData.MaxChaosValue);
     }
 
@@ -580,23 +599,27 @@ public partial class Main
     private string DropSoundFile(CustomItem item)
     {
         var settings = Settings.SoundNotificationSettings;
+        var worthIt = item.PriceData.MaxChaosValue >= Threshold(settings.From);
+        // most drops are cheap: they stop here, before any name lookup or disk check
+        if (!worthIt && !settings.PlayCustomSoundsIfBelowThreshold) return null;
+
+        var soundFiles = _soundFiles;
         List<string> names = item.UniqueNameCandidates.Count > 0 ? item.UniqueNameCandidates : string.IsNullOrEmpty(item.UniqueName) ? [] : [item.UniqueName];
-        var custom = names.Select(x => _soundFiles.GetValueOrDefault(x)).FirstOrDefault(x => x != null);
+        var custom = soundFiles.Count == 0 ? null : names.Select(x => soundFiles.GetValueOrDefault(x)).FirstOrDefault(x => x != null);
         if (custom != null && !File.Exists(custom))
         {
             LogError($"Unable to find {custom}. It was probably deleted. Reload the sound list to update your preferences");
             custom = null;
         }
 
-        var worthIt = item.PriceData.MaxChaosValue >= settings.ValueThreshold;
-        if (!worthIt && !(settings.PlayCustomSoundsIfBelowThreshold && custom != null)) return null;
         if (custom != null) return custom;
+        if (!worthIt) return null;
 
         var builtIn = DefaultDropSound(item);
         if (!File.Exists(builtIn))
         {
-            // written next to the settings by the sound list reload
-            ReloadSoundList();
+            // written next to the settings by the sound list reload, tried again at most every few seconds
+            ReloadSoundListSoon();
             if (!File.Exists(builtIn))
             {
                 LogError($"Unable to find the drop sound {builtIn}");

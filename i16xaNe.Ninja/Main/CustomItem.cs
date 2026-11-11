@@ -33,9 +33,7 @@ public class CustomItem
     public string BaseName;
     public string UniqueName;
     public readonly string ClassName;
-    public int ScourgeTier;
     public bool IsIdentified;
-    public Influence InfluenceFlags;
     public bool IsCorrupted;
     public int CorruptionImplicitCount;
     public bool IsElder;
@@ -44,11 +42,7 @@ public class CustomItem
     public bool IsRedeemer;
     public bool IsHunter;
     public bool IsWarlord;
-    public bool IsInfluenced;
     public bool IsMirrored;
-    public readonly bool IsRgb;
-    public readonly bool IsWeapon;
-    public readonly bool IsHovered;
     public Element Element;
     public readonly Entity Entity;
     public int ItemLevel;
@@ -58,11 +52,9 @@ public class CustomItem
     public readonly int GemLevel;
     public string GemName;
     public readonly ItemRarity Rarity;
-    public readonly int Sockets;
     public readonly List<string> UniqueNameCandidates = [];
     public ItemTypes ItemType;
     public ClusterJewelData ClusterJewelData;
-    public readonly List<string> EnchantedStats;
     public readonly string CapturedMonsterName;
 
     // never null: items built from a name alone (an Inscribed Ultimatum reward) are priced by the same code as real ones
@@ -73,10 +65,12 @@ public class CustomItem
 
     /// <summary>Set for an Inscribed Ultimatum once it is priced.</summary>
     public UltimatumDeal Ultimatum;
+
+    /// <summary>The names an unidentified unique may be, split into lines that fit its ground label, and their scale; for the label size it was made for.</summary>
+    public (float Width, float Height, float Size, string Text, float Ratio) GroundNameLayout;
     public readonly string GrantedPassiveName;
     public readonly int WombgiftLevel;
 
-    public readonly uint EntityId;
     public MapData MapInfo { get; set; } =  new MapData();
     public CurrencyData CurrencyInfo { get; set; } =  new CurrencyData();
     public Main.RelevantPriceData PriceData { get; set; } = new Main.RelevantPriceData();
@@ -114,8 +108,17 @@ public class CustomItem
         Path = baseItemType.Metadata;
         ClassName = baseItemType.ClassName ?? string.Empty;
         BaseName = Main.ToEnglishName(baseItemType.BaseName ?? string.Empty);
+        // a type alone still knows its stack: a Chaos Shard is a twentieth of an orb, not a whole one
+        CurrencyInfo.MaxStackSize = baseItemType.CurrencyInfo?.MaxStackSize ?? 0;
+        CurrencyInfo.IsShard = IsShardName(BaseName);
         ComputeType(null);
     }
+
+    private static bool IsShardName(string baseName) =>
+        baseName.EndsWith(" Shard", StringComparison.Ordinal) ||
+        baseName.EndsWith(" Fragment", StringComparison.Ordinal) ||
+        baseName.EndsWith(" Splinter", StringComparison.Ordinal) ||
+        baseName.StartsWith("Splinter of", StringComparison.Ordinal);
 
     public CustomItem(string uniqueName, ItemTypes type)
     {
@@ -130,7 +133,6 @@ public class CustomItem
     {
         try
         {
-            EntityId = itemEntity.Id;
             if (element != null && element.Address != 0)
                 Element = element;
 
@@ -140,22 +142,6 @@ public class CustomItem
             ClassName = baseItemType?.ClassName ?? string.Empty;
             // every name read from the game goes through ToEnglishName: poe.ninja and the checks below only know English
             BaseName = Main.ToEnglishName(baseItemType?.BaseName ?? string.Empty);
-            var weaponClass = new List<string>
-            {
-                "One Hand Mace",
-                "Two Hand Mace",
-                "One Hand Axe",
-                "Two Hand Axe",
-                "One Hand Sword",
-                "Two Hand Sword",
-                "Thrusting One Hand Sword",
-                "Bow",
-                "Claw",
-                "Dagger",
-                "Sceptre",
-                "Staff",
-                "Wand"
-            };
             if (itemEntity.TryGetComponent<Quality>(out var quality))
             {
                 Quality = quality.ItemQuality;
@@ -176,16 +162,12 @@ public class CustomItem
 
             if (itemEntity.TryGetComponent<Base>(out var @base))
             {
-                InfluenceFlags = @base.InfluenceFlag;
-                ScourgeTier = @base.ScourgedTier;
                 IsElder = @base.isElder;
                 IsShaper = @base.isShaper;
                 IsHunter = @base.isHunter;
                 IsWarlord = @base.isWarlord;
                 IsCrusader = @base.isCrusader;
                 IsRedeemer = @base.isRedeemer;
-                IsCorrupted = @base.isCorrupted;
-                IsInfluenced = IsCrusader || IsRedeemer || IsWarlord || IsHunter || IsShaper || IsElder;
                 IsCorrupted = @base.isCorrupted;
                 ItemLevel = @base.CurrencyItemLevel;
             }
@@ -200,7 +182,6 @@ public class CustomItem
                 Rarity = mods.ItemRarity;
                 IsIdentified = mods.Identified;
                 ItemLevel = mods.ItemLevel;
-                EnchantedStats = mods.EnchantedStats;
                 UniqueName = Main.ToEnglishName(mods.UniqueName?.Replace('\x2019', '\x27'));
                 IsMirrored = mods.IsMirrored;
                 CorruptionImplicitCount = IsCorrupted ? mods.ImplicitMods.Count : 0;
@@ -217,8 +198,9 @@ public class CustomItem
 
                 FoulbornMods = mods.ExplicitMods.Where(x => x.RawName.StartsWith("MutatedUnique", StringComparison.Ordinal)).Select(x => x.Translation).ToHashSet();
 
-                // only what the player can see: an unidentified item must not give away its rolls
-                if (IsIdentified)
+                // only what the player can see: an unidentified item must not give away its rolls.
+                // Only uniques use them (to pick a variant), so other items skip translating every mod
+                if (IsIdentified && Rarity == ItemRarity.Unique)
                 {
                     ModTexts = mods.ImplicitMods.Concat(mods.ExplicitMods)
                         .Select(x => x.Translation)
@@ -232,30 +214,29 @@ public class CustomItem
                     GrantedPassiveName = GetForbiddenJewelGrantedPassiveName(mods.ExplicitMods);
                 }
 
-                var itemStats = GetGameStats(mods.ImplicitMods);
-
-                #region MapOccupation
-
-                var elder = itemStats.GetValueOrDefault(GameStat.MapElderBossVariation);
-                var conqueror = itemStats.GetValueOrDefault(GameStat.MapContainsCitadel);
-
-                MapInfo.Occupier = elder switch
+                // the guardian or conqueror of a map is in its implicit stats; nothing else reads them
+                if (itemEntity.HasComponent<MapKey>())
                 {
-                    1 => MapOccupier.Enslaver,
-                    2 => MapOccupier.Eradicator,
-                    3 => MapOccupier.Constrictor,
-                    4 => MapOccupier.Purifier,
-                    _ => conqueror switch
-                    {
-                        1 => MapOccupier.Baran,
-                        2 => MapOccupier.Veritania,
-                        3 => MapOccupier.AlHezmin,
-                        4 => MapOccupier.Drox,
-                        _ => MapOccupier.None
-                    }
-                };
+                    var itemStats = GetGameStats(mods.ImplicitMods);
+                    var elder = itemStats.GetValueOrDefault(GameStat.MapElderBossVariation);
+                    var conqueror = itemStats.GetValueOrDefault(GameStat.MapContainsCitadel);
 
-                #endregion
+                    MapInfo.Occupier = elder switch
+                    {
+                        1 => MapOccupier.Enslaver,
+                        2 => MapOccupier.Eradicator,
+                        3 => MapOccupier.Constrictor,
+                        4 => MapOccupier.Purifier,
+                        _ => conqueror switch
+                        {
+                            1 => MapOccupier.Baran,
+                            2 => MapOccupier.Veritania,
+                            3 => MapOccupier.AlHezmin,
+                            4 => MapOccupier.Drox,
+                            _ => MapOccupier.None
+                        }
+                    };
+                }
             }
 
             UniqueNameCandidates ??= [];
@@ -264,17 +245,13 @@ public class CustomItem
             {
                 try
                 {
-                    IsRgb = sockets.IsRGB;
-                    Sockets = sockets.NumberOfSockets;
                     LargestLink = sockets.LargestLinkSize;
                 }
                 catch
                 {
+                    // a broken socket read only costs the link count
                 }
             }
-
-            if (weaponClass.Any(ClassName.Equals))
-                IsWeapon = true;
 
             MapInfo.MapTier = itemEntity.TryGetComponent<MapKey>(out var map) ? map.Tier : 0;
             MapInfo.IsMap = MapInfo.MapTier > 0;
@@ -314,19 +291,13 @@ public class CustomItem
             {
                 CurrencyInfo.StackSize = stack.Size;
                 CurrencyInfo.MaxStackSize = stack.Info.MaxStackSize;
-                if (BaseName.EndsWith(" Shard") || 
-                    BaseName.EndsWith(" Fragment") ||
-                    BaseName.EndsWith(" Splinter") ||
-                    BaseName.StartsWith("Splinter of"))
-                    CurrencyInfo.IsShard = true;
+                CurrencyInfo.IsShard = IsShardName(BaseName);
             }
 
             if (itemEntity.TryGetComponent<CapturedMonster>(out var capturedMonster))
             {
                 CapturedMonsterName = Main.ToEnglishName(capturedMonster.MonsterVariety?.MonsterName);
             }
-
-            IsHovered = Core.GameController.Game.IngameState.UIHover.AsObject<NormalInventoryItem>().Address == Element?.Address;
 
             ComputeType(itemEntity);
         }
@@ -550,13 +521,15 @@ public class CustomItem
 
         foreach (var mod in mods)
         {
-            for (var i = 0; i < mod.ModRecord.StatNames.Length; i++)
-            {
-                var stat = mod.ModRecord.StatNames[i].MatchingStat;
-                var value = mod.Values[i];
+            var statNames = mod.ModRecord?.StatNames;
+            if (statNames == null || mod.Values == null) continue;
 
-                if (stats.TryGetValue(stat, out var existing)) stats[stat] = existing + value;
-                else stats[stat] = value;
+            // a mod may carry fewer values than stat names, and a stat name may be missing
+            for (var i = 0; i < statNames.Length && i < mod.Values.Count; i++)
+            {
+                if (statNames[i] is not { } statName) continue;
+                var stat = statName.MatchingStat;
+                stats[stat] = stats.GetValueOrDefault(stat) + mod.Values[i];
             }
         }
 

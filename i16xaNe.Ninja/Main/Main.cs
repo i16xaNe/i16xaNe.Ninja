@@ -36,20 +36,15 @@ public partial class Main : BaseSettingsPlugin<Settings.Settings>
         UpdateLeagueList();
         StartDataReload(Settings.DataSourceSettings.EffectiveLeague, false);
 
-        Settings.DataSourceSettings.ReloadPrices.OnPressed += () => StartDataReload(Settings.DataSourceSettings.EffectiveLeague, true);
+        // the menu draws its own buttons and calls the actions itself; only value changes are hooked here
         Settings.DataSourceSettings.UseCustomLeague.OnValueChanged += (_, _) =>
             StartDataReload(Settings.DataSourceSettings.EffectiveLeague, false);
-        Settings.UniqueIdentificationSettings.RebuildUniqueItemArtMappingBackup.OnPressed += RebuildUniqueArtMappingBackup;
         Settings.UniqueIdentificationSettings.IgnoreGameUniqueArtMapping.OnValueChanged += (_, _) =>
         {
             UniqueArtMapping = GetUniqueArtMapping();
         };
         Settings.DataSourceSettings.SyncCurrentLeague.OnValueChanged += (_, _) => SyncCurrentLeague();
         CustomItem.InitCustomItem(this);
-        Settings.DebugSettings.ResetInspectedItem.OnPressed += () =>
-        {
-            _inspectedItem = null;
-        };
         GameController.PluginBridge.SaveMethod("NinjaPrice.GetValue", (Entity e) =>
         {
             var customItem = new CustomItem(e, null);
@@ -63,15 +58,6 @@ public partial class Main : BaseSettingsPlugin<Settings.Settings>
             return customItem.PriceData.MinChaosValue;
         });
 
-        Settings.SoundNotificationSettings.ResetEntityNotificationFlags.OnPressed += () =>
-        {
-            ForgetPlayedDrops();
-        };
-        Settings.SoundNotificationSettings.OpenConfigDirectory.OnPressed += () =>
-        {
-            Process.Start("explorer.exe", ConfigDirectory);
-        };
-        Settings.SoundNotificationSettings.ReloadSoundList.OnPressed += ReloadSoundList;
         MigrateSoundStyle();
         ReloadSoundList();
 
@@ -85,6 +71,17 @@ public partial class Main : BaseSettingsPlugin<Settings.Settings>
         {
             File.WriteAllText(Path.Join(DirectoryFullName, CustomUniqueArtMappingPath), JsonConvert.SerializeObject(mapping, Formatting.Indented));
         }
+    }
+
+    private long _soundListReloadedAt;
+
+    /// <summary>A reload no one asked for (an empty list, a missing file): at most every few seconds, never every frame.</summary>
+    private void ReloadSoundListSoon()
+    {
+        var now = Environment.TickCount64;
+        if (_soundListReloadedAt != 0 && now - _soundListReloadedAt < 5000) return;
+        _soundListReloadedAt = now;
+        ReloadSoundList();
     }
 
     private void ReloadSoundList()
@@ -114,7 +111,7 @@ public partial class Main : BaseSettingsPlugin<Settings.Settings>
     {
         _inspectedItem = null;
         ForgetPlayedDrops();
-        ClearDropAlerts();
+        ResetDropAlerts();
         DetectClientLanguage();
         UniqueArtMapping = GetUniqueArtMapping();
         SyncCurrentLeague();
@@ -235,7 +232,8 @@ public partial class Main : BaseSettingsPlugin<Settings.Settings>
 
         try
         {
-            var leagueListFromUrl = Utils.DownloadFromUrl("https://poe.ninja/poe1/api/data/index-state").Result;
+            // the start waits for this list, so it gets a short timeout: offline, the saved league is used
+            var leagueListFromUrl = Utils.DownloadFromUrl("https://poe.ninja/poe1/api/data/index-state", TimeSpan.FromSeconds(8)).GetAwaiter().GetResult();
             var leagueData = JsonConvert.DeserializeObject<NinjaLeagueListRootObject>(leagueListFromUrl);
             if (leagueData?.economyLeagues != null)
                 leagueList.UnionWith(leagueData.economyLeagues.Select(league => league.name));

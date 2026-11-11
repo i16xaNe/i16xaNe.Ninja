@@ -31,7 +31,6 @@ public partial class Main
         Price,
         Dual,
         Item,
-        Note,
     }
 
     /// <summary>How a price row is written: switching to divines when expensive, or always in one currency.</summary>
@@ -68,7 +67,6 @@ public partial class Main
         public static PanelRow Sub(string text) => new(PanelRowKind.Subtitle, text);
         public static PanelRow Line() => new(PanelRowKind.Rule);
         public static PanelRow Heading(string text) => new(PanelRowKind.Heading, text);
-        public static PanelRow Hint(string text) => new(PanelRowKind.Note, text);
 
         public static PanelRow Price(string caption, double chaos, PriceMode mode = PriceMode.Auto, Color? color = null, bool big = false, bool signed = false) =>
             new(PanelRowKind.Price, caption, chaos, mode, color, big, signed);
@@ -160,7 +158,6 @@ public partial class Main
                     innerWidth = Math.Max(innerWidth, Width(texts[i], 1f));
                     break;
                 case PanelRowKind.Subtitle:
-                case PanelRowKind.Note:
                     heights[i] = smallHeight;
                     innerWidth = Math.Max(innerWidth, Width(texts[i], smallScale));
                     break;
@@ -224,8 +221,10 @@ public partial class Main
 
         x = Math.Clamp(x, 0, Math.Max(0, display.X - width));
         y = Math.Clamp(y, 0, Math.Max(0, display.Y - height));
-        // the screen edge stops the panel; the kept distance is what is really used, so dragging back works at once
-        if (offset != null)
+        // while dragged, the screen edge stops the panel and the kept distance is what is really used, so dragging back
+        // works at once. Otherwise the saved place is left alone: a panel pushed in by the edge for a moment (a taller
+        // tooltip, a smaller window) returns to where the player put it
+        if (offset != null && _draggingPanel == moveId)
         {
             offset.X = x - baseX;
             offset.Y = y - baseY;
@@ -278,10 +277,6 @@ public partial class Main
                     using (Graphics.SetTextScale(smallScale))
                         Graphics.DrawText(texts[i], Snap(centerX, top), row.Color ?? mutedColor, FontAlign.Center);
                     break;
-                case PanelRowKind.Note:
-                    using (Graphics.SetTextScale(smallScale))
-                        Graphics.DrawText(texts[i], Snap(left, top), row.Color ?? mutedColor);
-                    break;
                 case PanelRowKind.Rule:
                     DrawPanelRule(left, right, top + ruleHeight / 2f);
                     break;
@@ -320,6 +315,9 @@ public partial class Main
     /// The drag handle in the top right corner of a panel: six dots. It is a tiny ImGui window, so the mouse is taken
     /// only over these few pixels and the game gets every other click. Drag to move, double click to put the panel back.
     /// </summary>
+    /// <summary>The panel whose grip is held right now.</summary>
+    private string _draggingPanel;
+
     private void DrawPanelGrip(string moveId, RectangleF grip)
     {
         var st = Settings.StyleSettings;
@@ -339,6 +337,8 @@ public partial class Main
             ImGui.InvisibleButton("##grip", new Vector2(grip.Width, grip.Height));
             hovered = ImGui.IsItemHovered();
             dragging = ImGui.IsItemActive();
+            if (dragging) _draggingPanel = moveId;
+            else if (_draggingPanel == moveId) _draggingPanel = null;
             if (dragging)
             {
                 var delta = ImGui.GetIO().MouseDelta;

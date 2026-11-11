@@ -1,4 +1,5 @@
 using i16xaNe.Ninja.API.PoeNinja;
+using System.Collections.Generic;
 
 namespace i16xaNe.Ninja;
 
@@ -22,23 +23,45 @@ public class CollectiveApiData
     public CurrencyOverviewData.RootObject Astrolabe { get; set; } = new();
     public CurrencyOverviewData.RootObject Ducats { get; set; } = new();
 
-    public Invitations.RootObject Invitations { get; set; } = new();
-    public Vials.RootObject Vials { get; set; } = new();
-    public Incubators.RootObject Incubators { get; set; } = new();
-    public Wombgifts.RootObject Wombgifts { get; set; } = new();
-    public UniqueAccessories.RootObject UniqueAccessories { get; set; } = new();
-    public UniqueArmours.RootObject UniqueArmours { get; set; } = new();
-    public UniqueFlasks.RootObject UniqueFlasks { get; set; } = new();
-    public UniqueJewels.RootObject UniqueJewels { get; set; } = new();
-    public ForbiddenJewels.RootObject ForbiddenJewels { get; set; } = new();
-    public UniqueMaps.RootObject UniqueMaps { get; set; } = new();
-    public UniqueWeapons.RootObject UniqueWeapons { get; set; } = new();
-    public WhiteMaps.RootObject WhiteMaps { get; set; } = new();
-    public BlightedMaps.RootObject BlightedMaps { get; set; } = new();
-    public BlightRavagedMaps.RootObject BlightRavagedMaps { get; set; } = new();
-    public ValdoMaps.RootObject ValdoMaps { get; set; } = new();
-    public SkillGems.RootObject SkillGems { get; set; } = new();
-    public Beasts.RootObject Beasts { get; set; } = new();
-    public ClusterJewelNinjaData ClusterJewels { get; set; } = new();
-    public BaseTypes.RootObject BaseType { get; set; } = new();
+    public StashOverview Invitations { get; set; } = new();
+    public StashOverview Vials { get; set; } = new();
+    public StashOverview Incubators { get; set; } = new();
+    public StashOverview Wombgifts { get; set; } = new();
+    public StashOverview UniqueAccessories { get; set; } = new();
+    public StashOverview UniqueArmours { get; set; } = new();
+    public StashOverview UniqueFlasks { get; set; } = new();
+    public StashOverview UniqueJewels { get; set; } = new();
+    public StashOverview ForbiddenJewels { get; set; } = new();
+    public StashOverview UniqueMaps { get; set; } = new();
+    public StashOverview UniqueWeapons { get; set; } = new();
+    public StashOverview WhiteMaps { get; set; } = new();
+    public StashOverview BlightedMaps { get; set; } = new();
+    public StashOverview BlightRavagedMaps { get; set; } = new();
+    public StashOverview ValdoMaps { get; set; } = new();
+    public StashOverview SkillGems { get; set; } = new();
+    public StashOverview Beasts { get; set; } = new();
+    public StashOverview ClusterJewels { get; set; } = new();
+    public StashOverview BaseType { get; set; } = new();
+
+    private IEnumerable<CurrencyOverviewData.RootObject> ExchangeOverviews =>
+    [
+        Currency, DivinationCards, Essences, Fragments, Resonators, Fossils, Scarabs, Oils, DeliriumOrb, Artifacts, Tattoos, Omens,
+        KalguuranRunes, AllflameEmbers, DjinnCoins, Astrolabe, Ducats,
+    ];
+
+    private IEnumerable<StashOverview> ItemOverviews =>
+    [
+        Invitations, Vials, Incubators, Wombgifts, UniqueAccessories, UniqueArmours, UniqueFlasks, UniqueJewels, ForbiddenJewels, UniqueMaps,
+        UniqueWeapons, WhiteMaps, BlightedMaps, BlightRavagedMaps, ValdoMaps, SkillGems, Beasts, ClusterJewels, BaseType,
+    ];
+
+    /// <summary>
+    /// Builds every lookup table on the loading thread, before the data is published: the render thread and the
+    /// drop handlers then only read finished tables.
+    /// </summary>
+    public void BuildIndex()
+    {
+        foreach (var overview in ExchangeOverviews) overview?.BuildIndex();
+        foreach (var overview in ItemOverviews) overview?.BuildIndex();
+    }
 }

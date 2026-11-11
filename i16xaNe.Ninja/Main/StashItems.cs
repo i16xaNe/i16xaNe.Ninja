@@ -31,13 +31,13 @@ public partial class Main
             if (Settings.DebugSettings.EnableDebugLogging) LogError($"VisibleInventoryItems failed for {stash.InvType}: {ex.Message}");
         }
 
-        if (items is { Count: > 0 }) return items;
+        // an empty tab is just empty: only the tab ExileApi cannot read is walked, a walk costs thousands of reads
+        if (items is { Count: > 0 } || !IsSpecialStashTab(stash.InvType)) return items ?? [];
 
         // the Blight tab has no hidden parts, its cells may just not report themselves visible
-        var anyVisibility = IsSpecialStashTab(stash.InvType);
-        var found = FindItemCells(stash, !anyVisibility);
-        if (found.Count == 0 && stash.InventoryUIElement is { Address: not 0 } ui) found = FindItemCells(ui, !anyVisibility);
-        if (anyVisibility) found = found.Where(LiesInsideStash).ToList();
+        var found = FindItemCells(stash, visibleOnly: false);
+        if (found.Count == 0 && stash.InventoryUIElement is { Address: not 0 } ui) found = FindItemCells(ui, visibleOnly: false);
+        found = found.Where(LiesInsideStash).ToList();
         if (found.Count > 0 && Settings.DebugSettings.EnableDebugLogging)
         {
             LogMessage($"{stash.InvType}: ExileApi gave no items, {found.Count} found by walking the tab", 5);

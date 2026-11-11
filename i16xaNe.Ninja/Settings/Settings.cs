@@ -2,7 +2,6 @@ using ExileCore.Shared.Attributes;
 using ExileCore.Shared.Enums;
 using ExileCore.Shared.Interfaces;
 using ExileCore.Shared.Nodes;
-using ImGuiNET;
 using Newtonsoft.Json;
 using i16xaNe.Ninja.Enums;
 using SharpDX;
@@ -37,10 +36,7 @@ public class Settings : ISettings
 public class DebugSettings
 {
     public ToggleNode EnableDebugLogging { get; set; } = new(false);
-    public HotkeyNode InspectHoverHotkey { get; set; } = new(Keys.None);
-
-    [JsonIgnore]
-    public ButtonNode ResetInspectedItem { get; set; } = new();
+    public HotkeyNodeV2 InspectHoverHotkey { get; set; } = new(Keys.None);
 }
 
 [Submenu(CollapsedByDefault = true)]
@@ -65,9 +61,6 @@ public class DataSourceSettings
         UseCustomLeague && !string.IsNullOrWhiteSpace(CustomLeagueName.Value)
             ? CustomLeagueName.Value.Trim()
             : League.Value;
-
-    [JsonIgnore]
-    public ButtonNode ReloadPrices { get; set; } = new();
 
     public ToggleNode AutoReload { get; set; } = new();
 
@@ -165,8 +158,8 @@ public class GroundItemSettings
     public ToggleNode PriceHeistRewards { get; set; } = new(true);
     public ToggleNode PriceItemsOnGround { get; set; } = new(true);
     public ToggleNode OnlyPriceUniquesOnGround { get; set; } = new(false);
-    public ToggleNode OnlyPriceItemsAboveThreshold { get; set; } = new(false);
-    public RangeNode<int> ValueThreshold { get; set; } = new(50, 0, 1000);
+    /// <summary>From which value ground items get a price: a value level (0 every priced item .. 3 extra valuable) or a chaos value of your own.</summary>
+    public LevelChoice ShowFrom { get; set; } = new(0, 50);
     [Menu(null, "Text scale of the price plaque next to a ground label. The text never grows taller than the label")]
     [JsonProperty("GroundPlaqueTextScale")]
     public RangeNode<float> GroundPriceTextScale { get; set; } = new(1, 0.5f, 3);
@@ -174,8 +167,8 @@ public class GroundItemSettings
     [Menu(null, "A pulsing golden glow around the most valuable item on the ground")]
     public ToggleNode HighlightBestDrop { get; set; } = new(true);
 
-    [Menu(null, "Only when it is worth at least this much, chaos")]
-    public RangeNode<int> HighlightMinValue { get; set; } = new(10, 0, 100000);
+    /// <summary>From which value the most valuable drop glows: a value level (0 any priced item .. 3 extra valuable) or a chaos value of your own.</summary>
+    public LevelChoice HighlightFrom { get; set; } = new(1, 10);
 }
 
 /// <summary>
@@ -202,8 +195,8 @@ public class DropAlertSettings
     [Menu(null, "Size of the alerts: text, icons, spacing")]
     public RangeNode<float> Scale { get; set; } = new(1f, 0.6f, 2.5f);
 
-    [Menu(null, "Chaos. An unidentified unique counts with the most it can be worth")]
-    public RangeNode<int> MinValue { get; set; } = new(50, 0, 100000);
+    /// <summary>From which value a drop gets a banner: a value level (1 notable .. 3 extra valuable) or a chaos value of your own. An unidentified unique counts with the most it can be.</summary>
+    public LevelChoice From { get; set; } = new(2, 50);
 
     public RangeNode<int> MaxShown { get; set; } = new(5, 1, 12);
 
@@ -216,9 +209,6 @@ public class DropAlertSettings
 [Submenu(CollapsedByDefault = true)]
 public class UniqueIdentificationSettings
 {
-    [JsonIgnore]
-    public ButtonNode RebuildUniqueItemArtMappingBackup { get; set; } = new();
-
     [Menu(null, "Use if you want to ignore what's in game memory and rely only on your custom/builtin file")]
     public ToggleNode IgnoreGameUniqueArtMapping { get; set; } = new(false);
 
@@ -243,59 +233,6 @@ public class UniqueIdentificationSettings
 [Submenu(CollapsedByDefault = true)]
 public class StashValueSettings
 {
-    private static readonly string[] VerticalLabels = ["Top", "Bottom"];
-    private static readonly string[] EdgeLabels = ["Outside", "Inside"];
-
-    public StashValueSettings()
-    {
-        PriceOverlayStashTabsUi = new CustomNode
-        {
-            DrawDelegate = () =>
-            {
-                if (!ImGui.TreeNode("Stash Tab Overlay Types"))
-                {
-                    return;
-                }
-
-                foreach (var typeName in Enum.GetNames<InventoryType>())
-                {
-                    var layout = EffectivePriceOverlayLayout(typeName);
-                    var enabled = layout.Enabled;
-                    if (ImGui.Checkbox($"##stash_overlay_{typeName}", ref enabled))
-                    {
-                        layout.Enabled = enabled;
-                        StashTabPriceOverlayPerType[typeName] = layout;
-                    }
-
-                    ImGui.SameLine();
-
-                    var v = (int)layout.Vertical;
-                    ImGui.SetNextItemWidth(90);
-                    if (ImGui.Combo($"##stash_overlay_v_{typeName}", ref v, VerticalLabels, VerticalLabels.Length))
-                    {
-                        layout.Vertical = (PriceOverlayVertical)v;
-                        StashTabPriceOverlayPerType[typeName] = layout;
-                    }
-
-                    ImGui.SameLine();
-                    var e = (int)layout.Edge;
-                    ImGui.SetNextItemWidth(90);
-                    if (ImGui.Combo($"##stash_overlay_e_{typeName}", ref e, EdgeLabels, EdgeLabels.Length))
-                    {
-                        layout.Edge = (PriceOverlayEdge)e;
-                        StashTabPriceOverlayPerType[typeName] = layout;
-                    }
-
-                    ImGui.SameLine();
-                    ImGui.TextUnformatted(typeName);
-                }
-
-                ImGui.TreePop();
-            }
-        };
-    }
-
-
     [Menu(null, "Calculate value for the current visible stash tab")]
     public ToggleNode Show { get; set; } = new(true);
 
@@ -340,11 +277,6 @@ public class StashValueSettings
         var key = inventoryType.Value.ToString();
         return EffectivePriceOverlayLayout(key);
     }
-
-    [JsonIgnore]
-    [Menu(null, CollapsedByDefault = true)]
-    public CustomNode PriceOverlayStashTabsUi { get; set; }
-
 }
 
 [Submenu(CollapsedByDefault = true)]
@@ -358,35 +290,6 @@ public class ValuationDisablingSettings
     private static bool DefaultValuationDisabledFor(string typeName) =>
         DefaultValuationDisabledByItemType.TryGetValue(typeName, out var on) && on;
 
-    public ValuationDisablingSettings()
-    {
-        ItemTypesValuationUi = new CustomNode
-        {
-            DrawDelegate = () =>
-            {
-                if (!ImGui.TreeNode("Item types"))
-                {
-                    return;
-                }
-
-                foreach (var type in Enum.GetValues(typeof(ItemTypes)).Cast<ItemTypes>().Where(t => t != ItemTypes.None))
-                {
-                    var name = type.ToString();
-                    var disabled = EffectiveValuationDisabled(name);
-                    if (ImGui.Checkbox($"##valuation_off_{name}", ref disabled))
-                    {
-                        UserTouchedValuationDisabledByItemType[name] = disabled;
-                    }
-
-                    ImGui.SameLine();
-                    ImGui.TextUnformatted(name);
-                }
-
-                ImGui.TreePop();
-            }
-        };
-    }
-
     [JsonProperty("ValuationDisabledByItemType")]
     public Dictionary<string, bool> UserTouchedValuationDisabledByItemType { get; set; } = [];
 
@@ -396,9 +299,31 @@ public class ValuationDisablingSettings
     public bool IsValuationDisabled(ItemTypes type) =>
         type != ItemTypes.None && EffectiveValuationDisabled(type.ToString());
 
+}
+
+/// <summary>
+/// Where something starts: one of the value levels (0 everything, 1 notable, 2 valuable, 3 extra valuable, see
+/// <see cref="VisualPriceSettings"/>), or <see cref="Custom"/> with a chaos value of the player's own.
+/// </summary>
+public class LevelChoice
+{
+    public const int Custom = 4;
+
+    public LevelChoice()
+    {
+    }
+
+    public LevelChoice(int level, int chaos)
+    {
+        Level = new RangeNode<int>(level, 0, Custom);
+        Chaos = new RangeNode<int>(chaos, 0, 100000);
+    }
+
+    public RangeNode<int> Level { get; set; } = new(2, 0, Custom);
+    public RangeNode<int> Chaos { get; set; } = new(50, 0, 100000);
+
     [JsonIgnore]
-    [Menu(null, CollapsedByDefault = true)]
-    public CustomNode ItemTypesValuationUi { get; set; }
+    public bool IsCustom => Level.Value >= Custom;
 }
 
 public class PanelOffset
@@ -517,15 +442,6 @@ public class StyleSettings
 [Submenu(CollapsedByDefault = true)]
 public class SoundNotificationSettings
 {
-    [JsonIgnore]
-    public CustomNode Information { get; set; } = new CustomNode(() =>
-    {
-        ImGui.Text($"By default, plays {Main.DefaultWav} in the plugin's config directory.\nTo customize sounds per unique, create UniqueName.wav in the same directory");
-    });
-
-    [JsonIgnore]
-    public ButtonNode OpenConfigDirectory { get; set; } = new ButtonNode();
-
     public ToggleNode Enabled { get; set; } = new ToggleNode(true);
 
     public const string StyleChimes = "Chimes";
@@ -546,15 +462,9 @@ public class SoundNotificationSettings
     [Menu(null, "The sound of an extra valuable drop (the threshold is on the Item prices tab)")]
     public ListNode ExtraValuableSound { get; set; } = new() { Value = "Arpeggio" };
 
-    [JsonIgnore]
-    public ButtonNode ReloadSoundList { get; set; } = new ButtonNode();
-
-    [JsonIgnore]
-    [Menu(null, "For debugging your alerts")]
-    public ButtonNode ResetEntityNotificationFlags { get; set; } = new ButtonNode();
-
     public RangeNode<float> Volume { get; set; } = new(1, 0, 2);
-    public RangeNode<int> ValueThreshold { get; set; } = new(50, 0, 100000);
+    /// <summary>From which value a drop plays its sound: a value level (1 notable .. 3 extra valuable) or a chaos value of your own.</summary>
+    public LevelChoice From { get; set; } = new(2, 50);
     public ToggleNode PlayCustomSoundsIfBelowThreshold { get; set; } = new ToggleNode(true);
 }
 

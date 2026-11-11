@@ -48,7 +48,6 @@ public partial class Main
         public string NextWave { get; private init; }
         public string LastRound { get; private init; }
         public string IfYouPass { get; private init; }
-        public string FailNote { get; private init; }
         public string DisenchantWindow { get; private init; }
         public string MoveHint { get; private init; }
         public string Chaos { get; private init; }
@@ -61,7 +60,7 @@ public partial class Main
             Give = "Give", Get = "Get", Change7Days = "Change in last 7 days", PerOne = "per one", Owned = "Owned",
             TrappedStash = "TRAPPED STASH", Ritual = "RITUAL", Kingsmarch = "KINGSMARCH", Mercenary = "MERCENARY", Vendor = "VENDOR",
             Ultimatum = "ULTIMATUM", WavesDone = "waves beaten", Earned = "Earned", NextWave = "Next wave",
-            LastRound = "Final round", IfYouPass = "If you beat it", FailNote = "Fail a wave and the earned rewards are lost",
+            LastRound = "Final round", IfYouPass = "If you beat it",
             DisenchantWindow = "Unique disenchant values",
             MoveHint = "Drag to move, double click to put it back",
             Chaos = "Chaos",
@@ -75,9 +74,9 @@ public partial class Main
             Give = "Отдаёте", Get = "Получаете", Change7Days = "Изменение за 7 дней", PerOne = "за шт.", Owned = "Есть",
             TrappedStash = "СУНДУК С ЛОВУШКОЙ", Ritual = "РИТУАЛ", Kingsmarch = "КИНГСМАРШ", Mercenary = "НАЁМНИК", Vendor = "ТОРГОВЕЦ",
             Ultimatum = "УЛЬТИМАТУМ", WavesDone = "пройдено волн", Earned = "Заработано", NextWave = "Следующая волна",
-            LastRound = "Последний раунд", IfYouPass = "Если пройдёте", FailNote = "Провал волны — потеря всех наград",
+            LastRound = "Последний раунд", IfYouPass = "Если пройдёте",
             DisenchantWindow = "Ценность распыления уников",
-            MoveHint = "Тяните, чтобы передвинуть; двойной щелчок — вернуть на место",
+            MoveHint = "Тяните, чтобы передвинуть; двойной щелчок - вернуть на место",
             Chaos = "Хаос",
             Divine = "Бошечка",
         };
@@ -129,7 +128,8 @@ public partial class Main
     /// <summary>Things that are checked every frame but are cheap until there is something to do.</summary>
     private void UpdateStyleEveryFrame()
     {
-        if (ShowCurrencySymbol) UpdateCurrencyIcons();
+        // panels, tooltips and drop alerts draw the icons whatever the strip mark is
+        UpdateCurrencyIcons();
     }
 
     /// <summary>Whether the ExileApi font was built with Cyrillic glyphs. Without them Russian text is a row of question marks.</summary>
@@ -147,19 +147,16 @@ public partial class Main
     }
 
     /// <summary>The language of the settings menu and of the panel captions.</summary>
-    private bool UseRussianCaptions()
-    {
-        switch (Settings.StyleSettings.Language.Value)
-        {
-            case StyleSettings.LanguageRussian:
-                return true;
-            case StyleSettings.LanguageEnglish:
-                return false;
-        }
+    private bool UseRussianCaptions() =>
+        Settings.StyleSettings.Language.Value == StyleSettings.LanguageRussian || RussianWanted() && FontHasCyrillic();
 
-        // Auto: Russian for a Russian Windows or a Russian game client, and only when it can actually be rendered
-        return (CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "ru" || _clientUsesLocalNames) && FontHasCyrillic();
-    }
+    /// <summary>Russian is chosen, or Auto finds a Russian Windows or a Russian game client; whether it can be drawn is apart.</summary>
+    private bool RussianWanted() => Settings.StyleSettings.Language.Value switch
+    {
+        StyleSettings.LanguageRussian => true,
+        StyleSettings.LanguageEnglish => false,
+        _ => CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "ru" || _clientUsesLocalNames,
+    };
 
     #region Tiers and colours
 
@@ -172,6 +169,38 @@ public partial class Main
         if (chaosValue >= v.SemiValuableColorThreshold.Value) return 2;
         return 1;
     }
+
+    /// <summary>
+    /// The chaos value where a value level starts: 1 notable, 2 valuable, 3 extra valuable; 0 is every priced item.
+    /// One set of three numbers drives the price colours, the ground, the glow, the banners and the sound.
+    /// </summary>
+    private double LevelFloor(int level)
+    {
+        var v = Settings.VisualPriceSettings;
+        return level switch
+        {
+            <= 0 => double.Epsilon,
+            1 => v.SemiValuableColorThreshold.Value,
+            2 => v.ValuableColorThreshold.Value,
+            _ => v.ExtraValuableColorThreshold.Value,
+        };
+    }
+
+    /// <summary>
+    /// The fixed presets of the ground, the glow, the alerts and the sound: everything, notable 30+, valuable 50+, extra valuable 500+.
+    /// They do not follow the price colour levels, so recolouring prices never moves what gets an alert.
+    /// </summary>
+    private static double PresetFloor(int level) => level switch
+    {
+        <= 0 => double.Epsilon,
+        1 => 30,
+        2 => 50,
+        _ => 500,
+    };
+
+    /// <summary>The chaos value a choice starts at: its preset, or the number the player typed.</summary>
+    private static double Threshold(LevelChoice choice) =>
+        choice.IsCustom ? Math.Max(choice.Chaos.Value, double.Epsilon) : PresetFloor(choice.Level.Value);
 
     private Color TierTextColor(int tier)
     {
@@ -406,8 +435,8 @@ public partial class Main
 
     private float PlaqueHeight => MathF.Round(Graphics.MeasureText("0").Y + 8f);
 
-    /// <summary>A one line total: [caption] icon chaos | icon divine. Anchored by its top right or its top left corner.</summary>
-    private void DrawTotalPlaque(Vector2 anchor, bool anchorIsTopRight, string caption, double chaosValue)
+    /// <summary>A one line total: icon chaos | icon divine. Anchored by its top right or its top left corner.</summary>
+    private void DrawTotalPlaque(Vector2 anchor, bool anchorIsTopRight, double chaosValue)
     {
         var st = Settings.StyleSettings;
         const float padX = 9f, gap = 5f, separatorGap = 9f;
@@ -415,16 +444,13 @@ public partial class Main
         var chaosText = FormatChaos(chaosValue);
         var hasDivine = _divineValue > 0;
         var divineText = hasDivine ? FormatCompact(chaosValue / _divineValue, 1) : null;
-        var hasCaption = !string.IsNullOrEmpty(caption);
 
         var chaosSize = Graphics.MeasureText(chaosText);
         var divineSize = hasDivine ? Graphics.MeasureText(divineText) : default;
-        var captionSize = hasCaption ? Graphics.MeasureText(caption) : default;
         var height = PlaqueHeight;
         var mark = Math.Min(MarkSizeFor(chaosSize.Y), height - 4);
 
         var width = padX * 2 + mark + gap + chaosSize.X;
-        if (hasCaption) width += captionSize.X + gap + 3;
         if (hasDivine) width += separatorGap * 2 + 1 + mark + gap + divineSize.X;
         width = MathF.Round(width);
 
@@ -435,12 +461,6 @@ public partial class Main
         var x = rect.Left + padX;
         var centerY = rect.Center.Y;
         var textY = centerY - chaosSize.Y / 2f;
-        if (hasCaption)
-        {
-            Graphics.DrawText(caption, Snap(x, textY), st.NormalTextColor);
-            x += captionSize.X + gap + 3;
-        }
-
         DrawCurrencyMark(Snap(x + mark / 2f, centerY), mark, false, st.SemiValuableTextColor);
         x += mark + gap;
         Graphics.DrawText(chaosText, Snap(x, textY), st.SemiValuableTextColor);
@@ -571,9 +591,11 @@ public partial class Main
         ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, 0f);
         ImGui.PushStyleVar(ImGuiStyleVar.PopupRounding, 0f);
         ImGui.PushStyleVar(ImGuiStyleVar.PopupBorderSize, 1f);
+        var began = false;
         try
         {
-            if (!ImGui.BeginTooltip()) return;
+            began = ImGui.BeginTooltip();
+            if (!began) return;
 
             var drawList = ImGui.GetWindowDrawList();
             var windowPos = ImGui.GetWindowPos();
@@ -581,7 +603,7 @@ public partial class Main
             var lineHeight = ImGui.GetTextLineHeight();
             // the tooltip is a panel: prices carry the currency icon, never a letter
             const bool symbols = true;
-            var mark =IconsReady ? Math.Min(MarkSizeFor(lineHeight), lineHeight + 3) : GlyphSizeFor(lineHeight) + 1;
+            var mark = IconsReady ? Math.Min(MarkSizeFor(lineHeight), lineHeight + 3) : GlyphSizeFor(lineHeight) + 1;
 
             // one value column for the whole tooltip, just past the widest caption.
             // SameLine counts from the window edge, the content starts after the padding: GetCursorStartPos has both.
@@ -697,11 +719,11 @@ public partial class Main
                     }
                 }
             }
-
-            ImGui.EndTooltip();
         }
         finally
         {
+            // closed whatever happened inside, an open tooltip would break every later ImGui window
+            if (began) ImGui.EndTooltip();
             ImGui.PopStyleVar(5);
             ImGui.PopStyleColor(3);
         }

@@ -51,8 +51,9 @@ public partial class Main
         { "Simulacrum Splinter", "Simulacrum" },
     };
 
+    /// <summary>Chaos per divine, 0 while it is unknown.</summary>
     private double DivinePrice =>
-        CollectedData.Currency.LinesByName.GetValueOrDefault("Divine Orb") switch { (null, null, 0) => throw new Exception("Divine price is missing"), var o => o.ChaosEquivalent };
+        CollectedData?.Currency.LinesByName.TryGetValue("Divine Orb", out var divine) == true ? divine.ChaosEquivalent : 0;
 
     private List<NormalInventoryItem> GetInventoryItems()
     {
@@ -136,6 +137,9 @@ public partial class Main
         ninjaName != null && gameName != null &&
         string.Equals(ninjaName.Replace('\x2019', '\x27'), gameName.Replace('\x2019', '\x27'), StringComparison.Ordinal);
 
+    private const int HoverRefreshMs = 250;
+    private ((long Icon, long Entity, CollectiveApiData Data) Key, long At, CustomItem Item) _hoveredCache;
+
     private void GetHoveredItem()
     {
         try
@@ -148,17 +152,25 @@ public partial class Main
                 var poeEntity = inventoryItemIcon.Item;
                 if (tooltip != null && poeEntity.Address != 0 && poeEntity.IsValid)
                 {
-                    var item = inventoryItemIcon.Item;
-                    var baseItemType = GameController.Files.BaseItemTypes.Translate(item.Path);
-                    if (baseItemType != null)
+                    // the same item under the cursor is read and priced again only a few times a second, not every frame;
+                    // a stack split or a price reload changes the key at once
+                    var key = (inventoryItemIcon.Address, poeEntity.Address, CollectedData);
+                    var now = Environment.TickCount64;
+                    if (_hoveredCache.Item != null && _hoveredCache.Key == key && now - _hoveredCache.At < HoverRefreshMs)
+                    {
+                        HoveredItem = _hoveredCache.Item;
+                    }
+                    else if (GameController.Files.BaseItemTypes.Translate(poeEntity.Path) != null)
                     {
                         HoveredItem = new CustomItem(inventoryItemIcon);
-                        if (Settings.DebugSettings.InspectHoverHotkey.PressedOnce())
-                        {
-                            _inspectedItem = HoveredItem;
-                        }
                         if (HoveredItem.ItemType != ItemTypes.None)
                             GetValue(HoveredItem);
+                        _hoveredCache = (key, now, HoveredItem);
+                    }
+
+                    if (HoveredItem != null && Settings.DebugSettings.InspectHoverHotkey.PressedOnce())
+                    {
+                        _inspectedItem = HoveredItem;
                     }
                 }
             }
@@ -191,825 +203,405 @@ public partial class Main
 
     private ItemTypes? FindUniqueType(string name)
     {
-        return name switch
-        {
-            _ when CollectedData.UniqueAccessories.Lines.Find(x => x.Name == name) is { } => ItemTypes.UniqueAccessory,
-            _ when CollectedData.UniqueArmours.Lines.Find(x => x.Name == name) is { } => ItemTypes.UniqueArmour,
-            _ when CollectedData.UniqueFlasks.Lines.Find(x => x.Name == name) is { } => ItemTypes.UniqueFlask,
-            _ when CollectedData.UniqueJewels.Lines.Find(x => x.Name == name) is { } => ItemTypes.UniqueJewel,
-            _ when CollectedData.UniqueWeapons.Lines.Find(x => x.Name == name) is { } => ItemTypes.UniqueWeapon,
-            _ when CollectedData.UniqueMaps.Lines.Find(x => x.Name == name) is { } => ItemTypes.UniqueMap,
-            _ => null,
-        };
+        var data = CollectedData;
+        if (data == null || string.IsNullOrEmpty(name)) return null;
+        if (data.UniqueAccessories.Named(name).Any()) return ItemTypes.UniqueAccessory;
+        if (data.UniqueArmours.Named(name).Any()) return ItemTypes.UniqueArmour;
+        if (data.UniqueFlasks.Named(name).Any()) return ItemTypes.UniqueFlask;
+        if (data.UniqueJewels.Named(name).Any()) return ItemTypes.UniqueJewel;
+        if (data.UniqueWeapons.Named(name).Any()) return ItemTypes.UniqueWeapon;
+        if (data.UniqueMaps.Named(name).Any()) return ItemTypes.UniqueMap;
+        return null;
     }
+
+    /// <summary>Exchange overviews priced the same way: the stack times the price of one.</summary>
+    private static readonly Dictionary<ItemTypes, Func<CollectiveApiData, CurrencyOverviewData.RootObject>> ExchangeSources = new()
+    {
+        [ItemTypes.DjinnCoin] = d => d.DjinnCoins,
+        [ItemTypes.Astrolabe] = d => d.Astrolabe,
+        [ItemTypes.Ducat] = d => d.Ducats,
+        [ItemTypes.Catalyst] = d => d.Currency,
+        [ItemTypes.DivinationCard] = d => d.DivinationCards,
+        [ItemTypes.Essence] = d => d.Essences,
+        [ItemTypes.Oil] = d => d.Oils,
+        [ItemTypes.Tattoo] = d => d.Tattoos,
+        [ItemTypes.Omen] = d => d.Omens,
+        [ItemTypes.Artifact] = d => d.Artifacts,
+        [ItemTypes.DeliriumOrbs] = d => d.DeliriumOrb,
+        [ItemTypes.Scarab] = d => d.Scarabs,
+        [ItemTypes.Resonator] = d => d.Resonators,
+        [ItemTypes.Fossil] = d => d.Fossils,
+        [ItemTypes.KalguuranRune] = d => d.KalguuranRunes,
+        [ItemTypes.AllflameEmber] = d => d.AllflameEmbers,
+    };
+
+    /// <summary>Unique overviews, and whether poe.ninja splits their prices by links.</summary>
+    private static readonly Dictionary<ItemTypes, (Func<CollectiveApiData, StashOverview> Source, bool ByLinks)> UniqueSources = new()
+    {
+        [ItemTypes.UniqueAccessory] = (d => d.UniqueAccessories, false),
+        [ItemTypes.UniqueArmour] = (d => d.UniqueArmours, true),
+        [ItemTypes.UniqueFlask] = (d => d.UniqueFlasks, false),
+        [ItemTypes.UniqueJewel] = (d => d.UniqueJewels, false),
+        [ItemTypes.UniqueWeapon] = (d => d.UniqueWeapons, true),
+        [ItemTypes.UniqueMap] = (d => d.UniqueMaps, false),
+    };
 
     private void GetValue(CustomItem item)
     {
+        // an item may be priced again after a reload: nothing of the old price stays
+        var price = item.PriceData;
+        price.MinChaosValue = 0;
+        price.MaxChaosValue = 0;
+        price.ChangeInLast7Days = 0;
+        price.ChangeSparkline7Days = [];
+        price.DetailsId = null;
+
+        var data = CollectedData;
         try
         {
-            item.PriceData.ChangeSparkline7Days = [];
-            if(item.BaseName.Contains("Rogue's Marker"))
+            if (data == null || item.BaseName == null || item.BaseName.Contains("Rogue's Marker") ||
+                Settings.ValuationDisablingSettings.IsValuationDisabled(item.ItemType))
             {
-                item.PriceData.MinChaosValue = 0;
+                return;
             }
-            else if (!Settings.ValuationDisablingSettings.IsValuationDisabled(item.ItemType))
+
+            if (ExchangeSources.TryGetValue(item.ItemType, out var exchange))
             {
-                switch (item.ItemType) // easier to get data for each item type and handle logic based on that
+                PriceFromExchange(item, exchange(data), item.BaseName);
+                return;
+            }
+
+            if (UniqueSources.TryGetValue(item.ItemType, out var unique))
+            {
+                if (item.ItemType == ItemTypes.UniqueJewel && PriceForbiddenJewel(item, data)) return;
+                PriceUnique(item, unique.Source(data), unique.ByLinks);
+                return;
+            }
+
+            switch (item.ItemType)
+            {
+                case ItemTypes.Currency when item.BaseName.StartsWith("Chaos ", StringComparison.Ordinal):
+                    // Chaos Orb or Chaos Shard: the unit of every price
+                    price.MinChaosValue = item.CurrencyInfo.IsShard ? item.CurrencyInfo.StackSize / 20.0 : item.CurrencyInfo.StackSize;
+                    break;
+                case ItemTypes.Currency:
+                    PriceCurrencyOrShard(item, data.Currency, data.Fragments);
+                    break;
+                case ItemTypes.Fragment:
+                    PriceCurrencyOrShard(item, data.Fragments, data.Currency);
+                    break;
+                case ItemTypes.SkillGem:
+                    PriceGem(item, data);
+                    break;
+                case ItemTypes.BaseType:
+                    PriceBaseType(item, data);
+                    break;
+                case ItemTypes.ClusterJewel:
                 {
-                    // TODO: Complete
-                    case ItemTypes.Currency:
-                    {
-                        if (item.BaseName.StartsWith("Chaos ")) // Chaos Orb or Shard
-                        {
-                            switch (item.CurrencyInfo.IsShard)
-                            {
-                                case false:
-                                    item.PriceData.MinChaosValue = item.CurrencyInfo.StackSize;
-                                    break;
-                                case true:
-                                    item.PriceData.MinChaosValue = item.CurrencyInfo.StackSize / 20.0;
-                                    break;
-                            }
-
-                            break;
-                        }
-
-                        var (pricedStack, pricedItem) = item.CurrencyInfo.IsShard && TryGetShardParent(item.BaseName, out var shardParent)
-                            ? (item.CurrencyInfo.MaxStackSize > 0 ? item.CurrencyInfo.MaxStackSize : 20, shardParent)
-                            : (1, item.BaseName);
-                        var currencySearch = CollectedData.Currency.LinesByName.GetValueOrDefault(pricedItem);
-                        if (currencySearch != default)
-                        {
-                            item.PriceData.MinChaosValue = item.CurrencyInfo.StackSize * currencySearch.ChaosEquivalent / pricedStack;
-                            SetPriceChangeData(item.PriceData, currencySearch.Line.sparkline.totalChange, currencySearch.Line.sparkline.data);
-                            item.PriceData.DetailsId = currencySearch.Item.detailsId;
-                        }
-
-                        break;
-                    }
-                    case ItemTypes.DjinnCoin:
-                        var djinnSearch = CollectedData.DjinnCoins.LinesByName.GetValueOrDefault(item.BaseName);
-                        if (djinnSearch != default)
-                        {
-                            item.PriceData.MinChaosValue = item.CurrencyInfo.StackSize * djinnSearch.ChaosEquivalent;
-                            SetPriceChangeData(item.PriceData, djinnSearch.Line.sparkline.totalChange, djinnSearch.Line.sparkline.data);
-                            item.PriceData.DetailsId = djinnSearch.Item.detailsId;
-                        }
-                        break;
-
-                    case ItemTypes.Astrolabe:
-                        var astrolabeSearch = CollectedData.Astrolabe.LinesByName.GetValueOrDefault(item.BaseName);
-                        if (astrolabeSearch != default)
-                        {
-                            item.PriceData.MinChaosValue = item.CurrencyInfo.StackSize * astrolabeSearch.ChaosEquivalent;
-                            SetPriceChangeData(item.PriceData, astrolabeSearch.Line.sparkline.totalChange, astrolabeSearch.Line.sparkline.data);
-                            item.PriceData.DetailsId = astrolabeSearch.Item.detailsId;
-                        }
-
-                        break;
-
-                    case ItemTypes.Ducat:
-                        var ducatSearch = CollectedData.Ducats.LinesByName.GetValueOrDefault(item.BaseName);
-                        if (ducatSearch != default)
-                        {
-                            item.PriceData.MinChaosValue = item.CurrencyInfo.StackSize * ducatSearch.ChaosEquivalent;
-                            SetPriceChangeData(item.PriceData, ducatSearch.Line.sparkline.totalChange, ducatSearch.Line.sparkline.data);
-                            item.PriceData.DetailsId = ducatSearch.Item.detailsId;
-                        }
-
-                        break;
-                    case ItemTypes.Catalyst:
-                        var catalystSearch = CollectedData.Currency.LinesByName.GetValueOrDefault(item.BaseName);
-                        if (catalystSearch != default)
-                        {
-                            item.PriceData.MinChaosValue = item.CurrencyInfo.StackSize * catalystSearch.ChaosEquivalent;
-                            SetPriceChangeData(item.PriceData, catalystSearch.Line.sparkline.totalChange, catalystSearch.Line.sparkline.data);
-                            item.PriceData.DetailsId = catalystSearch.Item.detailsId;
-                        }
-
-                        break;
-                    case ItemTypes.DivinationCard:
-                        var divinationSearch = CollectedData.DivinationCards.LinesByName.GetValueOrDefault(item.BaseName);
-                        if (divinationSearch != default)
-                        {
-                            item.PriceData.MinChaosValue = item.CurrencyInfo.StackSize * divinationSearch.ChaosEquivalent;
-                            SetPriceChangeData(item.PriceData, divinationSearch.Line.sparkline.totalChange, divinationSearch.Line.sparkline.data);
-                            item.PriceData.DetailsId = divinationSearch.Item.detailsId;
-                        }
-
-                        break;
-                    case ItemTypes.Essence:
-                        var essenceSearch = CollectedData.Essences.LinesByName.GetValueOrDefault(item.BaseName);
-                        if (essenceSearch != default)
-                        {
-                            item.PriceData.MinChaosValue = item.CurrencyInfo.StackSize * essenceSearch.ChaosEquivalent;
-                            SetPriceChangeData(item.PriceData, essenceSearch.Line.sparkline.totalChange, essenceSearch.Line.sparkline.data);
-                            item.PriceData.DetailsId = essenceSearch.Item.detailsId;
-                        }
-
-                        break;
-                    case ItemTypes.Oil:
-                        var oilSearch = CollectedData.Oils.LinesByName.GetValueOrDefault(item.BaseName);
-                        if (oilSearch != default)
-                        {
-                            item.PriceData.MinChaosValue = item.CurrencyInfo.StackSize * oilSearch.ChaosEquivalent;
-                            SetPriceChangeData(item.PriceData, oilSearch.Line.sparkline.totalChange, oilSearch.Line.sparkline.data);
-                            item.PriceData.DetailsId = oilSearch.Item.detailsId;
-                        }
-                        break;
-                    case ItemTypes.Tattoo:
-                        var tattooSearch = CollectedData.Tattoos.LinesByName.GetValueOrDefault(item.BaseName);
-                        if (tattooSearch != default)
-                        {
-                            item.PriceData.MinChaosValue = item.CurrencyInfo.StackSize * tattooSearch.ChaosEquivalent;
-                            SetPriceChangeData(item.PriceData, tattooSearch.Line.sparkline.totalChange, tattooSearch.Line.sparkline.data);
-                            item.PriceData.DetailsId = tattooSearch.Item.detailsId;
-                        }
-                        break;
-                    case ItemTypes.Omen:
-                        var omenSearch = CollectedData.Omens.LinesByName.GetValueOrDefault(item.BaseName);
-                        if (omenSearch != default)
-                        {
-                            item.PriceData.MinChaosValue = item.CurrencyInfo.StackSize * omenSearch.ChaosEquivalent;
-                            SetPriceChangeData(item.PriceData, omenSearch.Line.sparkline.totalChange, omenSearch.Line.sparkline.data);
-                            item.PriceData.DetailsId = omenSearch.Item.detailsId;
-                        }
-                        break;
-                    case ItemTypes.Artifact:
-                        var artifactSearch = CollectedData.Artifacts.LinesByName.GetValueOrDefault(item.BaseName);
-                        if (artifactSearch != default)
-                        {
-                            item.PriceData.MinChaosValue = item.CurrencyInfo.StackSize * artifactSearch.ChaosEquivalent;
-                            SetPriceChangeData(item.PriceData, artifactSearch.Line.sparkline.totalChange, artifactSearch.Line.sparkline.data);
-                            item.PriceData.DetailsId = artifactSearch.Item.detailsId;
-                        }
-
-                        break;
-                    case ItemTypes.Fragment:
-                    {
-                        var (pricedStack, pricedItem) = item.CurrencyInfo.IsShard && TryGetShardParent(item.BaseName, out var shardParent)
-                            ? (item.CurrencyInfo.MaxStackSize > 0 ? item.CurrencyInfo.MaxStackSize : 20, shardParent)
-                            : (1, item.BaseName);
-                        var fragmentSearch = CollectedData.Fragments.LinesByName.GetValueOrDefault(pricedItem);
-                        if (fragmentSearch != default)
-                        {
-                            item.PriceData.MinChaosValue = item.CurrencyInfo.StackSize * fragmentSearch.ChaosEquivalent / pricedStack;
-                            SetPriceChangeData(item.PriceData, fragmentSearch.Line.sparkline.totalChange, fragmentSearch.Line.sparkline.data);
-                            item.PriceData.DetailsId = fragmentSearch.Item.detailsId;
-                        }
-
-                        break;
-                        }
-                    case ItemTypes.SkillGem:
-                        var displayText = !string.IsNullOrEmpty(item.GemName) ? item.GemName : item.BaseName;
-                        var fittingGems = CollectedData.SkillGems.Lines
-                            .Where(x => x.Name == displayText).ToList();
-                        var gemSearch = MoreLinq.MoreEnumerable.MaxBy(fittingGems,
-                            x => (x.GemLevel == item.GemLevel,
-                                  x.Corrupted == item.IsCorrupted,
-                                  x.GemQuality == item.Quality,
-                                  x.GemQuality == item.Quality switch { > 15 and < 21 => 20, var o => o },
-                                  x.GemQuality <= item.Quality,
-                                  x.GemLevel > item.GemLevel ? -x.GemLevel : 0,
-                                  x.GemLevel + x.GemQuality)).ToList();
-
-                        if (gemSearch.Any())
-                        {
-                            var minValueRecord = gemSearch.MinBy(x => x.ChaosValue)!;
-                            item.PriceData.MinChaosValue = minValueRecord.ChaosValue;
-                            if (minValueRecord.Sparkline.Data?.Any() == true)
-                                SetPriceChangeData(item.PriceData, minValueRecord.Sparkline.TotalChange, minValueRecord.Sparkline.Data);
-                            else
-                                SetPriceChangeData(item.PriceData, minValueRecord.LowConfidenceSparkline.TotalChange, minValueRecord.LowConfidenceSparkline.Data);
-                            item.PriceData.DetailsId = minValueRecord.DetailsId;
-                        }
-
-                        break;
-                    case ItemTypes.BaseType:
-                    {
-                        var baseTypeName = item.BaseName;
-                        var influenceFlags = new (string Name, bool IsPresent)[]
-                        {
-                            ("Shaper", item.IsShaper),
-                            ("Elder", item.IsElder),
-                            ("Crusader", item.IsCrusader),
-                            ("Redeemer", item.IsRedeemer),
-                            ("Warlord", item.IsWarlord),
-                            ("Hunter", item.IsHunter)
-                        };
-
-                        var activeInfluences = influenceFlags.Where(x => x.IsPresent).Select(x => x.Name).ToList();
-                        var canonicalVariant = string.Join("/", activeInfluences);
-                        var hasInfluence = activeInfluences.Count > 0;
-                        var effectiveItemLevel = item.ItemLevel >= 86 ? 86 : item.ItemLevel;
-                        var matchingLines = (CollectedData.BaseType.Lines ?? Enumerable.Empty<BaseTypes.Line>()).Where(line =>
-                            (line.BaseType ?? line.Name) == baseTypeName && line.LevelRequired == effectiveItemLevel && VariantMatches(line.Variant)).ToList();
-
-                        if (matchingLines.Count == 0) break;
-
-                        var cheapestMatch = matchingLines.MinBy(line => line.ChaosValue)!;
-                        var hasPrimarySparklineData = cheapestMatch.Sparkline.Data.Any();
-                        item.PriceData.MinChaosValue = cheapestMatch.ChaosValue;
-                        if (hasPrimarySparklineData)
-                            SetPriceChangeData(item.PriceData, cheapestMatch.Sparkline.TotalChange, cheapestMatch.Sparkline.Data);
-                        else
-                            SetPriceChangeData(item.PriceData, cheapestMatch.LowConfidenceSparkline.TotalChange, cheapestMatch.LowConfidenceSparkline.Data);
-                        item.PriceData.DetailsId = cheapestMatch.DetailsId;
-                        break;
-
-                        bool VariantMatches(string? variant)
-                        {
-                            if (!hasInfluence) return string.IsNullOrWhiteSpace(variant);
-                            return !string.IsNullOrWhiteSpace(variant) && string.Equals(variant.Trim(), canonicalVariant, StringComparison.OrdinalIgnoreCase);
-                        }
-                    }
-                    case ItemTypes.ClusterJewel:
-                        var passivesText = $"{item.ClusterJewelData.PassiveCount} passives";
-                        var fittingJewels = CollectedData.ClusterJewels.Lines.Where(x =>
-                            x.Name == item.ClusterJewelData.Name &&
-                            x.Variant == passivesText &&
-                            x.LevelRequired <= item.ItemLevel).ToList();
-                        if (fittingJewels.Any())
-                        {
-                            var bestFit = fittingJewels.MaxBy(x => x.LevelRequired);
-                            item.PriceData.MinChaosValue = bestFit.ChaosValue;
-                            if (bestFit.Sparkline.Data?.Any() == true)
-                                SetPriceChangeData(item.PriceData, bestFit.Sparkline.TotalChange, bestFit.Sparkline.Data);
-                            else
-                                SetPriceChangeData(item.PriceData, bestFit.LowConfidenceSparkline.TotalChange, bestFit.LowConfidenceSparkline.Data);
-                            item.PriceData.DetailsId = bestFit.DetailsId;
-                        }
-
-                        break;
-                    case ItemTypes.Wombgift:
-                        var wombgiftSearch = CollectedData.Wombgifts.Lines.Find(x => x.Name == item.BaseName && x.LevelRequired == item.WombgiftLevel);
-                        if (wombgiftSearch != null)
-                        {
-                            item.PriceData.MinChaosValue = wombgiftSearch.ChaosValue ?? 0;
-                            SetPriceChangeData(item.PriceData, wombgiftSearch.Sparkline.TotalChange, wombgiftSearch.Sparkline.Data);
-                            item.PriceData.DetailsId = wombgiftSearch.DetailsId;
-                        }
-                        break;
-                    case ItemTypes.Invitation:
-                        var invitationSearch = CollectedData.Invitations.Lines.Find(x => x.Name == item.BaseName);
-                        if (invitationSearch != null)
-                        {
-                            item.PriceData.MinChaosValue = invitationSearch.ChaosValue ?? 0;
-                            SetPriceChangeData(item.PriceData, invitationSearch.Sparkline.TotalChange, invitationSearch.Sparkline.Data);
-                            item.PriceData.DetailsId = invitationSearch.DetailsId;
-                        }
-
-                        break;
-                    case ItemTypes.DeliriumOrbs:
-                        var deliriumOrbsSearch = CollectedData.DeliriumOrb.LinesByName.GetValueOrDefault(item.BaseName);
-                        if (deliriumOrbsSearch != default)
-                        {
-                            item.PriceData.MinChaosValue = item.CurrencyInfo.StackSize * deliriumOrbsSearch.ChaosEquivalent;
-                            SetPriceChangeData(item.PriceData, deliriumOrbsSearch.Line.sparkline.totalChange, deliriumOrbsSearch.Line.sparkline.data);
-                            item.PriceData.DetailsId = deliriumOrbsSearch.Item.detailsId;
-                        }
-
-                        break;
-                    case ItemTypes.Vials:
-                        var vialCurrencySearch = CollectedData.Vials.Lines.Find(x => x.Name == item.BaseName);
-                        if (vialCurrencySearch != null)
-                        {
-                            item.PriceData.MinChaosValue = item.CurrencyInfo.StackSize * vialCurrencySearch.ChaosValue ?? 0;
-                            SetPriceChangeData(item.PriceData, vialCurrencySearch.Sparkline.TotalChange, vialCurrencySearch.Sparkline.Data);
-                            item.PriceData.DetailsId = vialCurrencySearch.DetailsId;
-                        }
-
-                        break;
-                    case ItemTypes.Incubator:
-                        var incubatorSearch = CollectedData.Incubators.Lines.Find(x => x.Name == item.BaseName);
-                        if (incubatorSearch != null)
-                        {
-                            item.PriceData.MinChaosValue = item.CurrencyInfo.StackSize * incubatorSearch.ChaosValue ?? 0;
-                            SetPriceChangeData(item.PriceData, incubatorSearch.Sparkline.TotalChange, incubatorSearch.Sparkline.Data);
-                            item.PriceData.DetailsId = incubatorSearch.DetailsId;
-                        }
-
-                        break;
-                    case ItemTypes.Scarab:
-                        var scarabSearch = CollectedData.Scarabs.LinesByName.GetValueOrDefault(item.BaseName);
-                        if (scarabSearch != default)
-                        {
-                            item.PriceData.MinChaosValue = item.CurrencyInfo.StackSize * scarabSearch.ChaosEquivalent;
-                            SetPriceChangeData(item.PriceData, scarabSearch.Line.sparkline.totalChange, scarabSearch.Line.sparkline.data);
-                            item.PriceData.DetailsId = scarabSearch.Item.detailsId;
-                        }
-
-                        break;
-                    case ItemTypes.UniqueAccessory:
-                    {
-                        var uniqueName = item.UniqueName;
-                        if (item.FoulbornMods.Any() && !string.IsNullOrEmpty(uniqueName))
-                        {
-                            uniqueName = $"Foulborn {uniqueName}";
-                        }
-
-                        var uniqueAccessorySearch = CollectedData.UniqueAccessories.Lines.FindAll(x =>
-                            x.Name == uniqueName || item.UniqueNameCandidates.Contains(x.Name));
-                        if (uniqueAccessorySearch.Where(x => MatchesMutatedModifiers(item.FoulbornMods, x.MutatedModifiers?.Select(m => m.Text))).ToList() is { Count: > 0 } refined)
-                        {
-                            uniqueAccessorySearch = refined;
-                        }
-
-                        uniqueAccessorySearch = RefineByVariant(uniqueAccessorySearch, x => x.Variant, item);
-
-                        if (uniqueAccessorySearch.Count == 1)
-                        {
-                            item.PriceData.MinChaosValue = uniqueAccessorySearch[0].ChaosValue ?? 0;
-                            SetPriceChangeData(item.PriceData, uniqueAccessorySearch[0].Sparkline?.TotalChange, uniqueAccessorySearch[0].Sparkline?.Data);
-                            item.PriceData.DetailsId = uniqueAccessorySearch[0].DetailsId;
-                        }
-                        else if (uniqueAccessorySearch.Count > 1)
-                        {
-                            item.PriceData.MinChaosValue = uniqueAccessorySearch.Min(x => x.ChaosValue) ?? 0;
-                            item.PriceData.MaxChaosValue = uniqueAccessorySearch.Max(x => x.ChaosValue) ?? 0;
-                            SetPriceChangeData(item.PriceData, 0, (IEnumerable<double?>)null);
-                            item.PriceData.DetailsId = uniqueAccessorySearch[0].DetailsId;
-                        }
-                        else
-                        {
-                            item.PriceData.MinChaosValue = 0;
-                            SetPriceChangeData(item.PriceData, 0, (IEnumerable<double?>)null);
-                        }
-
-                        break;
-                    }
-                    case ItemTypes.UniqueArmour:
-                    {
-                        var uniqueName = item.UniqueName;
-                        if (item.FoulbornMods.Any() && !string.IsNullOrEmpty(uniqueName))
-                        {
-                            uniqueName = $"Foulborn {uniqueName}";
-                        }
-
-                        var allLinksLines = CollectedData.UniqueArmours.Lines.Where(x =>
-                            x.Name == uniqueName || item.UniqueNameCandidates.Contains(x.Name));
-
-                        var uniqueArmourSearchLinks = item.LargestLink switch
-                        {
-                            < 5 => allLinksLines.Where(x => x.Links != 5 && x.Links != 6).ToList(),
-                            5 => allLinksLines.Where(x => x.Links == 5).ToList(),
-                            6 => allLinksLines.Where(x => x.Links == 6).ToList(),
-                            _ => new List<UniqueArmours.Line>()
-                        };
-                        if (uniqueArmourSearchLinks.Where(x => MatchesMutatedModifiers(item.FoulbornMods, x.MutatedModifiers?.Select(m => m.Text))).ToList() is { Count: > 0 } refined)
-                        {
-                            uniqueArmourSearchLinks = refined;
-                        }
-
-                        uniqueArmourSearchLinks = RefineByVariant(uniqueArmourSearchLinks, x => x.Variant, item);
-
-                        if (uniqueArmourSearchLinks.Count == 1)
-                        {
-                            item.PriceData.MinChaosValue = uniqueArmourSearchLinks[0].ChaosValue ?? 0;
-                            SetPriceChangeData(item.PriceData, uniqueArmourSearchLinks[0].Sparkline?.TotalChange, uniqueArmourSearchLinks[0].Sparkline?.Data);
-                            item.PriceData.DetailsId = uniqueArmourSearchLinks[0].DetailsId;
-                        }
-                        else if (uniqueArmourSearchLinks.Count > 1)
-                        {
-                            item.PriceData.MinChaosValue = uniqueArmourSearchLinks.Min(x => x.ChaosValue) ?? 0;
-                            item.PriceData.MaxChaosValue = uniqueArmourSearchLinks.Max(x => x.ChaosValue) ?? 0;
-                            SetPriceChangeData(item.PriceData, 0, (IEnumerable<double?>)null);
-                            item.PriceData.DetailsId = uniqueArmourSearchLinks[0].DetailsId;
-                        }
-                        else
-                        {
-                            item.PriceData.MinChaosValue = 0;
-                            SetPriceChangeData(item.PriceData, 0, (IEnumerable<double?>)null);
-                        }
-
-                        break;
-                    }
-                    case ItemTypes.UniqueFlask:
-                    {
-                        var uniqueName = item.UniqueName;
-                        if (item.FoulbornMods.Any() && !string.IsNullOrEmpty(uniqueName))
-                        {
-                            uniqueName = $"Foulborn {uniqueName}";
-                        }
-
-                        var uniqueFlaskSearch = CollectedData.UniqueFlasks.Lines.FindAll(x =>
-                            x.Name == uniqueName || item.UniqueNameCandidates.Contains(x.Name));
-                        if (uniqueFlaskSearch.Where(x => MatchesMutatedModifiers(item.FoulbornMods, x.MutatedModifiers?.Select(m => m.Text))).ToList() is { Count: > 0 } refined)
-                        {
-                            uniqueFlaskSearch = refined;
-                        }
-
-                        uniqueFlaskSearch = RefineByVariant(uniqueFlaskSearch, x => x.Variant, item);
-
-                        if (uniqueFlaskSearch.Count == 1)
-                        {
-                            item.PriceData.MinChaosValue = uniqueFlaskSearch[0].ChaosValue ?? 0;
-                            SetPriceChangeData(item.PriceData, uniqueFlaskSearch[0].Sparkline?.TotalChange, uniqueFlaskSearch[0].Sparkline?.Data);
-                            item.PriceData.DetailsId = uniqueFlaskSearch[0].DetailsId;
-                        }
-                        else if (uniqueFlaskSearch.Count > 1)
-                        {
-                            item.PriceData.MinChaosValue = uniqueFlaskSearch.Min(x => x.ChaosValue) ?? 0;
-                            item.PriceData.MaxChaosValue = uniqueFlaskSearch.Max(x => x.ChaosValue) ?? 0;
-                            SetPriceChangeData(item.PriceData, 0, (IEnumerable<double?>)null);
-                            item.PriceData.DetailsId = uniqueFlaskSearch[0].DetailsId;
-                        }
-                        else
-                        {
-                            item.PriceData.MinChaosValue = 0;
-                            SetPriceChangeData(item.PriceData, 0, (IEnumerable<double?>)null);
-                        }
-
-                        break;
-                    }
-                    case ItemTypes.UniqueJewel:
-                    {
-                        bool foundForbidden = false;
-                        if (!string.IsNullOrEmpty(item.GrantedPassiveName) && !string.IsNullOrEmpty(item.UniqueName))
-                        {
-                            var line = CollectedData.ForbiddenJewels.Lines?.Find(x =>
-                                NinjaNameEquals(x.Variant, item.UniqueName) && 
-                                NinjaNameEquals(x.Name, item.GrantedPassiveName));
-                            if (line != null)
-                            {
-                                item.PriceData.MinChaosValue = line.ChaosValue ?? 0;
-                                SetPriceChangeData(item.PriceData, line.SparkLine?.TotalChange, line.SparkLine?.Data);
-                                item.PriceData.DetailsId = line.DetailsId;
-                                foundForbidden = true;
-                            }
-                        }
-
-                        if (foundForbidden)
-                        {
-                            break;
-                        }
-
-                        var uniqueName = item.UniqueName;
-                        if (item.FoulbornMods.Any() && !string.IsNullOrEmpty(uniqueName))
-                        {
-                            uniqueName = $"Foulborn {uniqueName}";
-                        }
-
-                        var uniqueJewelSearch = CollectedData.UniqueJewels.Lines.FindAll(x =>
-                            x.Name == uniqueName || item.UniqueNameCandidates.Contains(x.Name));
-                        if (uniqueJewelSearch.Where(x => MatchesMutatedModifiers(item.FoulbornMods, x.MutatedModifiers?.Select(m => m.Text))).ToList() is { Count: > 0 } refined)
-                        {
-                            uniqueJewelSearch = refined;
-                        }
-
-                        uniqueJewelSearch = RefineByVariant(uniqueJewelSearch, x => x.Variant?.ToString(), item);
-
-                        if (uniqueJewelSearch.Count == 1)
-                        {
-                            item.PriceData.MinChaosValue = uniqueJewelSearch[0].ChaosValue ?? 0;
-                            SetPriceChangeData(item.PriceData, uniqueJewelSearch[0].Sparkline?.TotalChange, uniqueJewelSearch[0].Sparkline?.Data);
-                            item.PriceData.DetailsId = uniqueJewelSearch[0].DetailsId;
-                        }
-                        else if (uniqueJewelSearch.Count > 1)
-                        {
-                            item.PriceData.MinChaosValue = uniqueJewelSearch.Min(x => x.ChaosValue) ?? 0;
-                            item.PriceData.MaxChaosValue = uniqueJewelSearch.Max(x => x.ChaosValue) ?? 0;
-                            SetPriceChangeData(item.PriceData, 0, (IEnumerable<double?>)null);
-                            item.PriceData.DetailsId = uniqueJewelSearch[0].DetailsId;
-                        }
-                        else
-                        {
-                            item.PriceData.MinChaosValue = 0;
-                            SetPriceChangeData(item.PriceData, 0, (IEnumerable<double?>)null);
-                        }
-
-                        break;
-                    }
-                    case ItemTypes.UniqueMap:
-                    {
-                        var uniqueMapSearch = CollectedData.UniqueMaps.Lines?.FindAll(x =>
-                            x.Name == item.UniqueName || item.UniqueNameCandidates.Contains(x.Name)) ?? [];
-                        if (uniqueMapSearch.Count == 1)
-                        {
-                            item.PriceData.MinChaosValue = uniqueMapSearch[0].ChaosValue ?? 0;
-                            SetPriceChangeData(item.PriceData, uniqueMapSearch[0].Sparkline?.TotalChange, uniqueMapSearch[0].Sparkline?.Data);
-                            item.PriceData.DetailsId = uniqueMapSearch[0].DetailsId;
-                        }
-                        else if (uniqueMapSearch.Count > 1)
-                        {
-                            item.PriceData.MinChaosValue = uniqueMapSearch.Min(x => x.ChaosValue) ?? 0;
-                            item.PriceData.MaxChaosValue = uniqueMapSearch.Max(x => x.ChaosValue) ?? 0;
-                            SetPriceChangeData(item.PriceData, 0, (IEnumerable<double?>)null);
-                            item.PriceData.DetailsId = uniqueMapSearch[0].DetailsId;
-                        }
-                        else
-                        {
-                            item.PriceData.MinChaosValue = 0;
-                            SetPriceChangeData(item.PriceData, 0, (IEnumerable<double?>)null);
-                        }
-
-                        break;
-                    }
-                    case ItemTypes.Resonator:
-                        var resonatorSearch = CollectedData.Resonators.LinesByName.GetValueOrDefault(item.BaseName);
-                        if (resonatorSearch != default)
-                        {
-                            item.PriceData.MinChaosValue = item.CurrencyInfo.StackSize * resonatorSearch.ChaosEquivalent;
-                            SetPriceChangeData(item.PriceData, resonatorSearch.Line.sparkline.totalChange, resonatorSearch.Line.sparkline.data);
-                            item.PriceData.DetailsId = resonatorSearch.Item.detailsId;
-                        }
-
-                        break;
-                    case ItemTypes.Fossil:
-                        var fossilSearch = CollectedData.Fossils.LinesByName.GetValueOrDefault(item.BaseName);
-                        if (fossilSearch != default)
-                        {
-                            item.PriceData.MinChaosValue = item.CurrencyInfo.StackSize * fossilSearch.ChaosEquivalent;
-                            SetPriceChangeData(item.PriceData, fossilSearch.Line.sparkline.totalChange, fossilSearch.Line.sparkline.data);
-                            item.PriceData.DetailsId = fossilSearch.Item.detailsId;
-                        }
-
-                        break;
-                    case ItemTypes.UniqueWeapon:
-                    {
-                        var uniqueName = item.UniqueName;
-                        if (item.FoulbornMods.Any() && !string.IsNullOrEmpty(uniqueName))
-                        {
-                            uniqueName = $"Foulborn {uniqueName}";
-                        }
-
-                        var allLinksLines = CollectedData.UniqueWeapons.Lines.Where(x =>
-                            x.Name == uniqueName || item.UniqueNameCandidates.Contains(x.Name));
-                        var uniqueArmourSearchLinks = item.LargestLink switch
-                        {
-                            < 5 => allLinksLines.Where(x => x.Links != 5 && x.Links != 6).ToList(),
-                            5 => allLinksLines.Where(x => x.Links == 5).ToList(),
-                            6 => allLinksLines.Where(x => x.Links == 6).ToList(),
-                            _ => new List<UniqueWeapons.Line>()
-                        };
-
-                        if (uniqueArmourSearchLinks.Where(x => MatchesMutatedModifiers(item.FoulbornMods, x.MutatedModifiers?.Select(m => m.Text))).ToList() is { Count: > 0 } refined)
-                        {
-                            uniqueArmourSearchLinks = refined;
-                        }
-
-                        uniqueArmourSearchLinks = RefineByVariant(uniqueArmourSearchLinks, x => x.Variant?.ToString(), item);
-
-                        if (uniqueArmourSearchLinks.Count == 1)
-                        {
-                            item.PriceData.MinChaosValue = uniqueArmourSearchLinks[0].ChaosValue ?? 0;
-                            SetPriceChangeData(item.PriceData, uniqueArmourSearchLinks[0].Sparkline?.TotalChange, uniqueArmourSearchLinks[0].Sparkline?.Data);
-                            item.PriceData.DetailsId = uniqueArmourSearchLinks[0].DetailsId;
-                        }
-                        else if (uniqueArmourSearchLinks.Count > 1)
-                        {
-                            item.PriceData.MinChaosValue = uniqueArmourSearchLinks.Min(x => x.ChaosValue) ?? 0;
-                            item.PriceData.MaxChaosValue = uniqueArmourSearchLinks.Max(x => x.ChaosValue) ?? 0;
-                            SetPriceChangeData(item.PriceData, 0, (IEnumerable<double?>)null);
-                            item.PriceData.DetailsId = uniqueArmourSearchLinks[0].DetailsId;
-                        }
-                        else
-                        {
-                            item.PriceData.MinChaosValue = 0;
-                            SetPriceChangeData(item.PriceData, 0, (IEnumerable<double?>)null);
-                        }
-
-                        break;
-                        }
-                    case ItemTypes.Map:
-                        switch (item.MapInfo.MapType)
-                        {
-                            case MapTypes.Blighted:
-
-                                var blightedMapName = $"Blighted Map (Tier {item.MapInfo.MapTier})";
-                                var normalBlightedMapSearch = CollectedData.BlightedMaps.Lines?.Find(x => x.Name == blightedMapName);
-
-                                if (normalBlightedMapSearch != null)
-                                {
-                                    item.PriceData.MinChaosValue = normalBlightedMapSearch.ChaosValue ?? 0;
-                                    SetPriceChangeData(item.PriceData, normalBlightedMapSearch.Sparkline?.TotalChange, normalBlightedMapSearch.Sparkline?.Data);
-                                    item.PriceData.DetailsId = normalBlightedMapSearch.DetailsId;
-                                }
-
-                                break;
-                            case MapTypes.BlightRavaged:
-
-                                var blightRavagedMapName = $"Blight-ravaged Map (Tier {item.MapInfo.MapTier})";
-                                var blightRavagedMapSearch = CollectedData.BlightRavagedMaps.Lines?.Find(x => x.Name == blightRavagedMapName);
-
-                                if (blightRavagedMapSearch != null)
-                                {
-                                    item.PriceData.MinChaosValue = blightRavagedMapSearch.ChaosValue ?? 0;
-                                    SetPriceChangeData(item.PriceData, blightRavagedMapSearch.Sparkline?.TotalChange, blightRavagedMapSearch.Sparkline?.Data);
-                                    item.PriceData.DetailsId = blightRavagedMapSearch.DetailsId;
-                                }
-
-                                break;
-                            case MapTypes.Valdo:
-                                var valdoMapSearch = CollectedData.ValdoMaps.Lines?.Find(x => x.Name == item.UniqueName);
-
-                                if (valdoMapSearch != null)
-                                {
-                                    item.PriceData.MinChaosValue = valdoMapSearch.ChaosValue ?? 0;
-                                    SetPriceChangeData(item.PriceData, valdoMapSearch.Sparkline?.TotalChange, valdoMapSearch.Sparkline?.Data);
-                                    item.PriceData.DetailsId = valdoMapSearch.DetailsId;
-                                }
-
-                                break;
-                            case MapTypes.None:
-
-                                var normalMapBaseName = item.BaseName;
-
-                                #region Occupied Types
-
-                                var prefix = item.MapInfo.Occupier switch
-                                {
-                                    MapOccupier.AlHezmin => "Al-Hezmin",
-                                    MapOccupier.Baran => "Baran",
-                                    MapOccupier.Drox => "Drox",
-                                    MapOccupier.Veritania => "Veritania",
-                                    MapOccupier.Constrictor => "The Constrictor",
-                                    MapOccupier.Enslaver => "The Enslaver",
-                                    MapOccupier.Eradicator => "The Eradicator",
-                                    MapOccupier.Purifier => "The Purifier",
-                                    _ => null
-                                };
-
-                                if (prefix != null)
-                                    normalMapBaseName = $"{prefix} {normalMapBaseName}";
-
-                                #endregion
-
-                                var normalMapSearch = CollectedData.WhiteMaps.Lines?.Find(x =>
-                                    x.Name == normalMapBaseName);
-
-                                if (normalMapSearch != null)
-                                {
-                                    item.PriceData.MinChaosValue = normalMapSearch.ChaosValue ?? 0;
-                                    SetPriceChangeData(item.PriceData, normalMapSearch.Sparkline?.TotalChange, normalMapSearch.Sparkline?.Data);
-                                    item.PriceData.DetailsId = normalMapSearch.DetailsId;
-                                }
-
-                                break;
-                        }
-
-                        break;
-                    case ItemTypes.Beast:
-                        var beastSearch = CollectedData.Beasts.lines.Find(x => x.name == item.CapturedMonsterName);
-                        if (beastSearch != null)
-                        {
-                            item.PriceData.MinChaosValue = beastSearch.chaosValue ?? 0;
-                            SetPriceChangeData(item.PriceData, beastSearch.sparkline.totalChange, beastSearch.sparkline.data);
-                            item.PriceData.DetailsId = beastSearch.detailsId;
-                        }
-
-                        break;
-                    case ItemTypes.KalguuranRune:
-                        var runeSearch = CollectedData.KalguuranRunes.LinesByName.GetValueOrDefault(item.BaseName);
-                        if (runeSearch != default)
-                        {
-                            item.PriceData.MinChaosValue = item.CurrencyInfo.StackSize * runeSearch.ChaosEquivalent;
-                            SetPriceChangeData(item.PriceData, runeSearch.Line.sparkline.totalChange, runeSearch.Line.sparkline.data);
-                            item.PriceData.DetailsId = runeSearch.Item.detailsId;
-                        }
-
-                        break;
-                    case ItemTypes.AllflameEmber:
-                        var allflameSearch = CollectedData.AllflameEmbers.LinesByName.GetValueOrDefault(item.BaseName);
-                        if (allflameSearch != default)
-                        {
-                            item.PriceData.MinChaosValue = item.CurrencyInfo.StackSize * allflameSearch.ChaosEquivalent;
-                            SetPriceChangeData(item.PriceData, allflameSearch.Line.sparkline.totalChange, allflameSearch.Line.sparkline.data);
-                            item.PriceData.DetailsId = allflameSearch.Item.detailsId;
-                        }
-
-                        break;
-                    case ItemTypes.InscribedUltimatum:
-                        if (item.Entity.TryGetComponent<UltimatumTrial>(out var ultimatumTrial))
-                        {
-                            switch (ultimatumTrial.Reward.RewardType)
-                            {
-                                case UltimatumItemisedRewardType.Mirror:
-                                {
-                                    var line = CollectedData.Currency.LinesByName.GetValueOrDefault("Mirror of Kalandra") switch { (null, null, 0) => (null, null, 100000), var o => o };
-                                    item.PriceData.MinChaosValue = line.ChaosEquivalent;
-                                    SetPriceChangeData(item.PriceData, line.Line?.sparkline.totalChange, line.Line?.sparkline.data);
-                                    item.PriceData.DetailsId = "ultimatum-inscribed-mirror";
-                                    item.Ultimatum = new UltimatumDeal(null, 0, ToLocalName("Mirror of Kalandra"), line.ChaosEquivalent);
-                                    break;
-                                }
-                                case UltimatumItemisedRewardType.Currency:
-                                {
-                                    // the reward doubles the sacrificed currency
-                                    var amount = ultimatumTrial.Reward.SacrificeAmount;
-                                    var sacItem = new CustomItem(ultimatumTrial.Reward.SacrificeItem) { CurrencyInfo = { StackSize = amount } };
-                                    GetValue(sacItem);
-                                    var give = sacItem.PriceData.MinChaosValue;
-                                    item.PriceData.MinChaosValue = give;
-                                    SetPriceChangeData(item.PriceData, sacItem.PriceData.ChangeInLast7Days, sacItem.PriceData.ChangeSparkline7Days);
-                                    item.PriceData.DetailsId = $"ultimatum-inscribed-currency-{sacItem.PriceData.DetailsId}";
-                                    item.Ultimatum = new UltimatumDeal($"{amount} x {sacItem}", give, $"{amount * 2} x {sacItem}", give * 2);
-                                    break;
-                                }
-                                case UltimatumItemisedRewardType.DivinationCard:
-                                {
-                                    // half a stack goes in, a full stack comes out
-                                    var fullStack = Math.Max(1, ultimatumTrial.SacrificedItemType.CurrencyInfo?.MaxStackSize ?? 1);
-                                    var halfStack = (fullStack + 1) / 2;
-                                    var sacItem = new CustomItem(ultimatumTrial.SacrificedItemType) { CurrencyInfo = { StackSize = halfStack } };
-                                    GetValue(sacItem);
-                                    var give = sacItem.PriceData.MinChaosValue;
-                                    var get = give / halfStack * fullStack;
-                                    item.PriceData.MinChaosValue = get - give;
-                                    SetPriceChangeData(item.PriceData, sacItem.PriceData.ChangeInLast7Days, sacItem.PriceData.ChangeSparkline7Days);
-                                    item.PriceData.DetailsId = $"ultimatum-inscribed-div-{sacItem.PriceData.DetailsId}";
-                                    item.Ultimatum = new UltimatumDeal($"{halfStack} x {sacItem}", give, $"{fullStack} x {sacItem}", get);
-                                    break;
-                                }
-                                case UltimatumItemisedRewardType.Unique:
-                                {
-                                    // the words come straight from the game: typographic apostrophes, and the language of the client
-                                    var sacUniqueName = ToEnglishName(ultimatumTrial.SacrificedItemWord?.Text?.Replace('\x2019', '\x27'));
-                                    var gainUniqueName = ToEnglishName(ultimatumTrial.RewardItemWord?.Text?.Replace('\x2019', '\x27'));
-                                    var sacUniqueType = FindUniqueType(sacUniqueName);
-                                    var gainUniqueType = FindUniqueType(gainUniqueName);
-                                    var sacItem = new CustomItem(sacUniqueName, sacUniqueType ?? ItemTypes.None) { MapInfo = { MapTier = 16 } };
-                                    GetValue(sacItem);
-                                    var gainItem = new CustomItem(gainUniqueName, gainUniqueType ?? ItemTypes.None) { MapInfo = { MapTier = 16 } };
-                                    GetValue(gainItem);
-                                    item.PriceData.MinChaosValue = gainItem.PriceData.MinChaosValue - sacItem.PriceData.MinChaosValue;
-                                    item.PriceData.DetailsId = $"ultimatum-inscribed-unique-{sacItem.PriceData.DetailsId}-{gainItem.PriceData.DetailsId}";
-                                    item.Ultimatum = new UltimatumDeal(sacItem.ToString(), sacItem.PriceData.MinChaosValue, gainItem.ToString(), gainItem.PriceData.MinChaosValue);
-                                    break;
-                                }
-                            }
-                        }
-                        break;
+                    var passives = $"{item.ClusterJewelData?.PassiveCount} passives";
+                    var jewel = data.ClusterJewels.Named(item.ClusterJewelData?.Name)
+                        .Where(x => x.Variant == passives && x.LevelRequired <= item.ItemLevel)
+                        .MaxBy(x => x.LevelRequired ?? 0);
+                    if (jewel != null) SetPrice(item, jewel.ChaosValue ?? 0, jewel);
+                    break;
                 }
+                case ItemTypes.Wombgift:
+                    PriceSingle(item, data.Wombgifts.Named(item.BaseName).Where(x => x.LevelRequired == item.WombgiftLevel), 1);
+                    break;
+                case ItemTypes.Invitation:
+                    PriceSingle(item, data.Invitations.Named(item.BaseName), 1);
+                    break;
+                case ItemTypes.Vials:
+                    PriceSingle(item, data.Vials.Named(item.BaseName), item.CurrencyInfo.StackSize);
+                    break;
+                case ItemTypes.Incubator:
+                    PriceSingle(item, data.Incubators.Named(item.BaseName), item.CurrencyInfo.StackSize);
+                    break;
+                case ItemTypes.Beast:
+                    PriceSingle(item, data.Beasts.Named(item.CapturedMonsterName), 1);
+                    break;
+                case ItemTypes.Map:
+                    PriceMap(item, data);
+                    break;
+                case ItemTypes.InscribedUltimatum:
+                    PriceInscribedUltimatum(item, data);
+                    break;
             }
         }
-        catch (Exception)
+        catch (Exception ex)
         {
-            if (Settings.DebugSettings.EnableDebugLogging) { LogMessage($"{GetCurrentMethod()}.GetValue()", 5, Color.Red); }
+            if (Settings.DebugSettings.EnableDebugLogging) LogMessage($"{GetCurrentMethod()}.GetValue() {item.BaseName}: {ex.Message}", 5, Color.Red);
         }
         finally
         {
-            if (item.PriceData.MaxChaosValue == 0)
+            if (price.MaxChaosValue == 0)
             {
-                item.PriceData.MaxChaosValue = item.PriceData.MinChaosValue;
+                price.MaxChaosValue = price.MinChaosValue;
             }
         }
     }
 
-    private void GetValueHaggle(CustomItem item)
+    private static void SetPrice(CustomItem item, double chaos, StashOverview.Line line)
     {
-        try
+        item.PriceData.MinChaosValue = chaos;
+        var history = line.History;
+        SetPriceChangeData(item.PriceData, history?.TotalChange, history?.Data);
+        item.PriceData.DetailsId = line.DetailsId;
+    }
+
+    /// <summary>The stack priced by one line of an exchange overview, the price of one divided by <paramref name="per"/>.</summary>
+    private static bool PriceFromExchange(CustomItem item, CurrencyOverviewData.RootObject source, string name, int per = 1)
+    {
+        if (source == null || name == null || !source.LinesByName.TryGetValue(name, out var hit)) return false;
+        item.PriceData.MinChaosValue = item.CurrencyInfo.StackSize * hit.ChaosEquivalent / per;
+        SetPriceChangeData(item.PriceData, hit.Line.sparkline?.totalChange, hit.Line.sparkline?.data);
+        item.PriceData.DetailsId = hit.Item.detailsId;
+        return true;
+    }
+
+    /// <summary>
+    /// A shard is a share of its whole orb ("Chaos Shard" of a "Chaos Orb"), looked up in both overviews:
+    /// a Ritual Splinter is currency, its Ritual Vessel a fragment. Without a priced whole, its own line is tried.
+    /// </summary>
+    private static void PriceCurrencyOrShard(CustomItem item, CurrencyOverviewData.RootObject primary, CurrencyOverviewData.RootObject secondary)
+    {
+        if (item.CurrencyInfo.IsShard && TryGetShardParent(item.BaseName, out var parent))
         {
-            switch (item.ItemType) // easier to get data for each item type and handle logic based on that
+            var perWhole = item.CurrencyInfo.MaxStackSize > 0 ? item.CurrencyInfo.MaxStackSize : 20;
+            if (PriceFromExchange(item, primary, parent, perWhole) || PriceFromExchange(item, secondary, parent, perWhole)) return;
+        }
+
+        _ = PriceFromExchange(item, primary, item.BaseName) || PriceFromExchange(item, secondary, item.BaseName);
+    }
+
+    /// <summary>A line found by name alone: the newest map generation, or the one with the most listings.</summary>
+    private static void PriceSingle(CustomItem item, IEnumerable<StashOverview.Line> lines, int count)
+    {
+        if (StashOverview.Newest(lines) is { } line) SetPrice(item, count * (line.ChaosValue ?? 0), line);
+    }
+
+    private static void PriceMap(CustomItem item, CollectiveApiData data)
+    {
+        var tier = item.MapInfo.MapTier;
+        var (source, name) = item.MapInfo.MapType switch
+        {
+            MapTypes.Blighted => (data.BlightedMaps, $"Blighted Map (Tier {tier})"),
+            MapTypes.BlightRavaged => (data.BlightRavagedMaps, $"Blight-ravaged Map (Tier {tier})"),
+            MapTypes.Valdo => (data.ValdoMaps, item.UniqueName),
+            MapTypes.None => (data.WhiteMaps, OccupiedMapName(item)),
+            _ => (null, null),
+        };
+
+        // one line per atlas generation and per old league: the newest generation is the map that drops today
+        if (source != null) PriceSingle(item, source.Named(name), 1);
+    }
+
+    private static string OccupiedMapName(CustomItem item)
+    {
+        var prefix = item.MapInfo.Occupier switch
+        {
+            MapOccupier.AlHezmin => "Al-Hezmin",
+            MapOccupier.Baran => "Baran",
+            MapOccupier.Drox => "Drox",
+            MapOccupier.Veritania => "Veritania",
+            MapOccupier.Constrictor => "The Constrictor",
+            MapOccupier.Enslaver => "The Enslaver",
+            MapOccupier.Eradicator => "The Eradicator",
+            MapOccupier.Purifier => "The Purifier",
+            _ => null,
+        };
+
+        return prefix == null ? item.BaseName : $"{prefix} {item.BaseName}";
+    }
+
+    private static void PriceGem(CustomItem item, CollectiveApiData data)
+    {
+        var name = !string.IsNullOrEmpty(item.GemName) ? item.GemName : item.BaseName;
+        var fitting = data.SkillGems.Named(name).ToList();
+        if (fitting.Count == 0) return;
+
+        // the closest listing: same level, corruption and quality first, then nearby quality, never a higher level
+        var best = MoreLinq.MoreEnumerable.Maxima(fitting, x =>
+        {
+            var level = x.GemLevel ?? 0;
+            var quality = x.GemQuality ?? 0;
+            return (level == item.GemLevel,
+                (x.Corrupted ?? false) == item.IsCorrupted,
+                quality == item.Quality,
+                quality == item.Quality switch { > 15 and < 21 => 20, var o => o },
+                quality <= item.Quality,
+                level > item.GemLevel ? -level : 0,
+                level + quality);
+        }).ToList();
+
+        var cheapest = best.MinBy(x => x.ChaosValue ?? 0)!;
+        SetPrice(item, cheapest.ChaosValue ?? 0, cheapest);
+    }
+
+    private static void PriceBaseType(CustomItem item, CollectiveApiData data)
+    {
+        var influences = new (string Name, bool IsPresent)[]
+        {
+            ("Shaper", item.IsShaper),
+            ("Elder", item.IsElder),
+            ("Crusader", item.IsCrusader),
+            ("Redeemer", item.IsRedeemer),
+            ("Warlord", item.IsWarlord),
+            ("Hunter", item.IsHunter),
+        }.Where(x => x.IsPresent).Select(x => x.Name).ToList();
+        var variant = string.Join("/", influences);
+        var itemLevel = Math.Min(item.ItemLevel, 86);
+
+        var cheapest = data.BaseType.ByBaseType[item.BaseName]
+            .Where(line => line.LevelRequired == itemLevel && VariantMatches(line.Variant))
+            .MinBy(line => line.ChaosValue ?? 0);
+        if (cheapest != null) SetPrice(item, cheapest.ChaosValue ?? 0, cheapest);
+
+        bool VariantMatches(string lineVariant) =>
+            influences.Count == 0
+                ? string.IsNullOrWhiteSpace(lineVariant)
+                : !string.IsNullOrWhiteSpace(lineVariant) && string.Equals(lineVariant.Trim(), variant, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>Forbidden Flame and Flesh are priced by the ascendancy passive they grant.</summary>
+    private static bool PriceForbiddenJewel(CustomItem item, CollectiveApiData data)
+    {
+        if (string.IsNullOrEmpty(item.GrantedPassiveName) || string.IsNullOrEmpty(item.UniqueName)) return false;
+        var line = data.ForbiddenJewels.Lines?.Find(x =>
+            x != null && NinjaNameEquals(x.Variant, item.UniqueName) && NinjaNameEquals(x.Name, item.GrantedPassiveName));
+        if (line == null) return false;
+        SetPrice(item, line.ChaosValue ?? 0, line);
+        return true;
+    }
+
+    /// <summary>
+    /// A unique by its name, or by every name an unidentified one may be. Narrowed by links, by Foulborn mods and by the
+    /// variant in its mods; what stays more than one line is shown as a range.
+    /// </summary>
+    private static void PriceUnique(CustomItem item, StashOverview source, bool byLinks)
+    {
+        var name = item.UniqueName;
+        if (item.FoulbornMods.Count > 0 && !string.IsNullOrEmpty(name)) name = $"Foulborn {name}";
+
+        var lines = source.Named(name).Concat(item.UniqueNameCandidates.SelectMany(source.Named)).Distinct().ToList();
+        if (byLinks)
+        {
+            lines = item.LargestLink switch
             {
-                case ItemTypes.UniqueArmour:
-                    var uniqueArmourSearch = CollectedData.UniqueArmours.Lines.FindAll(x => x.BaseType == item.BaseName && x.IsChanceable() && (x.Links < 5 || x.Links == null));
-                    if (uniqueArmourSearch.Count > 0)
-                    {
-                        foreach (var result in uniqueArmourSearch)
-                        {
-                            item.PriceData.ItemBasePrices.Add((double)result.ChaosValue);
-                        }
-                    }
-                    break;
-                case ItemTypes.UniqueWeapon:
-                    var uniqueWeaponSearch = CollectedData.UniqueWeapons.Lines.FindAll(x => x.BaseType == item.BaseName && x.IsChanceable() && (x.Links < 5 || x.Links == null));
-                    if (uniqueWeaponSearch.Count > 0)
-                    {
-                        foreach (var result in uniqueWeaponSearch)
-                        {
-                            item.PriceData.ItemBasePrices.Add((double)result.ChaosValue);
-                        }
-                    }
-                    break;
-                case ItemTypes.UniqueAccessory:
-                    var uniqueAccessorySearch = CollectedData.UniqueAccessories.Lines.FindAll(x => x.BaseType == item.BaseName && x.IsChanceable());
-                    if (uniqueAccessorySearch.Count > 0)
-                    {
-                        foreach (var result in uniqueAccessorySearch)
-                        {
-                            item.PriceData.ItemBasePrices.Add((double)result.ChaosValue);
-                        }
-                    }
-                    break;
-                case ItemTypes.UniqueJewel:
-                    var uniqueJewelSearch = CollectedData.UniqueJewels.Lines.FindAll(x => x.DetailsId.Contains(item.BaseName.ToLower().Replace(" ", "-")) && x.IsChanceable());
-                    if (uniqueJewelSearch.Count > 0)
-                    {
-                        foreach (var result in uniqueJewelSearch)
-                        {
-                            item.PriceData.ItemBasePrices.Add((double)result.ChaosValue);
-                        }
-                    }
-                    break;
+                < 5 => lines.Where(x => x.Links is not (5 or 6)).ToList(),
+                5 => lines.Where(x => x.Links == 5).ToList(),
+                6 => lines.Where(x => x.Links == 6).ToList(),
+                _ => [],
+            };
+        }
+
+        if (lines.Where(x => MatchesMutatedModifiers(item.FoulbornMods, x.MutatedModifiers?.Select(m => m.Text))).ToList() is { Count: > 0 } refined)
+        {
+            lines = refined;
+        }
+
+        lines = RefineByVariant(lines, x => x.Variant, item);
+
+        switch (lines.Count)
+        {
+            case 0:
+                break;
+            case 1:
+                SetPrice(item, lines[0].ChaosValue ?? 0, lines[0]);
+                break;
+            default:
+                item.PriceData.MinChaosValue = lines.Min(x => x.ChaosValue) ?? 0;
+                item.PriceData.MaxChaosValue = lines.Max(x => x.ChaosValue) ?? 0;
+                item.PriceData.DetailsId = lines[0].DetailsId;
+                break;
+        }
+    }
+
+    private void PriceInscribedUltimatum(CustomItem item, CollectiveApiData data)
+    {
+        if (item.Entity?.TryGetComponent<UltimatumTrial>(out var trial) != true) return;
+        var price = item.PriceData;
+        switch (trial.Reward.RewardType)
+        {
+            case UltimatumItemisedRewardType.Mirror:
+            {
+                var known = data.Currency.LinesByName.TryGetValue("Mirror of Kalandra", out var mirror);
+                var chaos = known ? mirror.ChaosEquivalent : 100000;
+                price.MinChaosValue = chaos;
+                if (known) SetPriceChangeData(price, mirror.Line.sparkline?.totalChange, mirror.Line.sparkline?.data);
+                price.DetailsId = "ultimatum-inscribed-mirror";
+                item.Ultimatum = new UltimatumDeal(null, 0, ToLocalName("Mirror of Kalandra"), chaos);
+                break;
+            }
+            case UltimatumItemisedRewardType.Currency:
+            {
+                // the reward doubles the sacrificed currency
+                var amount = trial.Reward.SacrificeAmount;
+                var sacItem = new CustomItem(trial.Reward.SacrificeItem) { CurrencyInfo = { StackSize = amount } };
+                GetValue(sacItem);
+                var give = sacItem.PriceData.MinChaosValue;
+                price.MinChaosValue = give;
+                SetPriceChangeData(price, sacItem.PriceData.ChangeInLast7Days, sacItem.PriceData.ChangeSparkline7Days);
+                price.DetailsId = $"ultimatum-inscribed-currency-{sacItem.PriceData.DetailsId}";
+                item.Ultimatum = new UltimatumDeal($"{amount} x {sacItem}", give, $"{amount * 2} x {sacItem}", give * 2);
+                break;
+            }
+            case UltimatumItemisedRewardType.DivinationCard:
+            {
+                // half a stack goes in, a full stack comes out
+                var fullStack = Math.Max(1, trial.SacrificedItemType.CurrencyInfo?.MaxStackSize ?? 1);
+                var halfStack = (fullStack + 1) / 2;
+                var sacItem = new CustomItem(trial.SacrificedItemType) { CurrencyInfo = { StackSize = halfStack } };
+                GetValue(sacItem);
+                var give = sacItem.PriceData.MinChaosValue;
+                var get = give / halfStack * fullStack;
+                price.MinChaosValue = get - give;
+                SetPriceChangeData(price, sacItem.PriceData.ChangeInLast7Days, sacItem.PriceData.ChangeSparkline7Days);
+                price.DetailsId = $"ultimatum-inscribed-div-{sacItem.PriceData.DetailsId}";
+                item.Ultimatum = new UltimatumDeal($"{halfStack} x {sacItem}", give, $"{fullStack} x {sacItem}", get);
+                break;
+            }
+            case UltimatumItemisedRewardType.Unique:
+            {
+                // the words come straight from the game: typographic apostrophes, and the language of the client
+                var sacUniqueName = ToEnglishName(trial.SacrificedItemWord?.Text?.Replace('\x2019', '\x27'));
+                var gainUniqueName = ToEnglishName(trial.RewardItemWord?.Text?.Replace('\x2019', '\x27'));
+                var sacItem = new CustomItem(sacUniqueName, FindUniqueType(sacUniqueName) ?? ItemTypes.None) { MapInfo = { MapTier = 16 } };
+                GetValue(sacItem);
+                var gainItem = new CustomItem(gainUniqueName, FindUniqueType(gainUniqueName) ?? ItemTypes.None) { MapInfo = { MapTier = 16 } };
+                GetValue(gainItem);
+                price.MinChaosValue = gainItem.PriceData.MinChaosValue - sacItem.PriceData.MinChaosValue;
+                price.DetailsId = $"ultimatum-inscribed-unique-{sacItem.PriceData.DetailsId}-{gainItem.PriceData.DetailsId}";
+                item.Ultimatum = new UltimatumDeal(sacItem.ToString(), sacItem.PriceData.MinChaosValue, gainItem.ToString(), gainItem.PriceData.MinChaosValue);
+                break;
             }
         }
-        catch (Exception e)
+    }
+
+    /// <summary>
+    /// What a chanced base may turn into, for the Expedition gamble window: the price of every unique on that base.
+    /// </summary>
+    private void GetValueHaggle(CustomItem item)
+    {
+        var data = CollectedData;
+        if (data == null || item.BaseName == null) return;
+
+        var outcomes = item.ItemType switch
         {
-            if (Settings.DebugSettings.EnableDebugLogging)
+            ItemTypes.UniqueArmour => data.UniqueArmours.ByBaseType[item.BaseName].Where(x => x.Links is null or < 5),
+            ItemTypes.UniqueWeapon => data.UniqueWeapons.ByBaseType[item.BaseName].Where(x => x.Links is null or < 5),
+            ItemTypes.UniqueAccessory => data.UniqueAccessories.ByBaseType[item.BaseName],
+            // jewel lines name the base only in their id ("...-cobalt-jewel")
+            ItemTypes.UniqueJewel => (data.UniqueJewels.Lines ?? []).Where(x =>
+                x?.DetailsId?.Contains(item.BaseName.ToLowerInvariant().Replace(" ", "-"), StringComparison.Ordinal) == true),
+            _ => Enumerable.Empty<StashOverview.Line>(),
+        };
+
+        foreach (var line in outcomes)
+        {
+            if (line.ChaosValue is { } chaos && line.Name != null && line.DetailsId != null && line.IsChanceable())
             {
-                LogMessage($"{GetCurrentMethod()}.GetValueHaggle() Error that i dont understand, Item: {item.BaseName}", 5, Color.Red);
-                LogMessage($"{GetCurrentMethod()}.GetValueHaggle() {e.Message}", 5, Color.Red);
+                item.PriceData.ItemBasePrices.Add(chaos);
             }
         }
     }
@@ -1028,8 +620,8 @@ public partial class Main
         // TODO: Get inventory items and not just stash tab items, this will be done at a later date
         try
         {
-            // the item list feeds both the tab total and the price strips, either one keeps it alive
-            if (!Settings.StashValueSettings.Show && !Settings.PriceOverlaySettings.Show)
+            // the item list feeds the tab total, the price strips and the league window totals, any one keeps it alive
+            if (!Settings.StashValueSettings.Show && !Settings.PriceOverlaySettings.Show && !Settings.LeagueSpecificSettings.ShowWindowTotals)
             {
                 if (Settings.DebugSettings.EnableDebugLogging) { LogMessage($"{GetCurrentMethod()}.ShouldUpdateValues() Stash is not visible", 5, Color.DarkGray); }
                 return false;

@@ -1,8 +1,9 @@
+using Newtonsoft.Json;
 using System.Collections.Generic;
-using System.Linq;
 
 namespace i16xaNe.Ninja.API.PoeNinja;
 
+/// <summary>poe.ninja exchange overviews (currency, fragments, scarabs...): prices are in the primary currency of the overview.</summary>
 public class CurrencyOverviewData
 {
     public class RootObject
@@ -11,50 +12,61 @@ public class CurrencyOverviewData
         public Line[] lines { get; set; }
         public Item[] items { get; set; }
 
-        private Dictionary<string, (Line l, Item i, float ChaosPrice)> _linesByName;
+        private Dictionary<string, (Line Line, Item Item, float ChaosEquivalent)> _linesByName;
 
-        public Dictionary<string, (Line Line, Item Item, float ChaosEquivalent)> LinesByName
+        /// <summary>
+        /// Lines by item name with their chaos price. Never throws: a file that failed to load is an empty table,
+        /// and it is never written back into the saved copy.
+        /// </summary>
+        [JsonIgnore]
+        public Dictionary<string, (Line Line, Item Item, float ChaosEquivalent)> LinesByName => _linesByName ??= Build();
+
+        private Dictionary<string, (Line Line, Item Item, float ChaosEquivalent)> Build()
         {
-            get
+            var result = new Dictionary<string, (Line, Item, float)>();
+            if (items == null || lines == null) return result;
+
+            var rate = core?.primary switch
             {
-                if (_linesByName == null)
-                {
-                    var primaryChaosRate = PrimaryChaosRate;
-                    _linesByName = items.Join(lines, i => i.id, l => l.id, (i, l) => (i, l))
-                        .ToDictionary(p => p.i.name, p => (p.l, p.i, (p.l.primaryValue ?? 0) * primaryChaosRate));
-                }
+                "chaos" => 1f,
+                "divine" => core.rates?.chaos ?? 0f,
+                _ => 0f,
+            };
+            if (rate <= 0) return result;
 
-                return _linesByName;
+            var lineById = new Dictionary<string, Line>();
+            foreach (var line in lines)
+            {
+                if (line?.id != null) lineById.TryAdd(line.id, line);
             }
+
+            foreach (var item in items)
+            {
+                if (item?.name == null || item.id == null || !lineById.TryGetValue(item.id, out var line)) continue;
+                result.TryAdd(item.name, (line, item, (line.primaryValue ?? 0) * rate));
+            }
+
+            return result;
         }
 
-        private float PrimaryChaosRate
-        {
-            get { return core.primary switch { "divine" => core.rates.chaos.Value, "chaos" => 1 }; }
-        }
+        public void BuildIndex() => _ = LinesByName;
     }
 
     public class Core
     {
-        public Item[] items { get; set; }
         public Rates rates { get; set; }
         public string primary { get; set; }
-        public string secondary { get; set; }
     }
 
     public class Rates
     {
-        public float? exalted { get; set; }
         public float? chaos { get; set; }
-        public float? divine { get; set; }
     }
 
     public class Item
     {
         public string id { get; set; }
         public string name { get; set; }
-        public string image { get; set; }
-        public string category { get; set; }
         public string detailsId { get; set; }
     }
 
@@ -62,9 +74,6 @@ public class CurrencyOverviewData
     {
         public string id { get; set; }
         public float? primaryValue { get; set; }
-        public float? volumePrimaryValue { get; set; }
-        public string maxVolumeCurrency { get; set; }
-        public float? maxVolumeRate { get; set; }
         public Sparkline sparkline { get; set; }
     }
 
