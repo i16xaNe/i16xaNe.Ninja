@@ -199,7 +199,7 @@ public partial class Main
     /// <summary>Sample drops for the preview: a jackpot, an unidentified unique, a Divine Orb stack, a cheaper stack.</summary>
     private List<DropAlert> PreviewAlerts()
     {
-        var divine = _divineValue > 0 ? _divineValue : 200;
+        var divine = PreviewDivine;
         var at = ReadOrDefault(() => GameController.Player?.PosNum) ?? Vector3.Zero;
         return
         [
@@ -600,34 +600,55 @@ public partial class Main
     {
         var settings = Settings.SoundNotificationSettings;
         var worthIt = item.PriceData.MaxChaosValue >= Threshold(settings.From);
-        // most drops are cheap: they stop here, before any name lookup or disk check
-        if (!worthIt && !settings.PlayCustomSoundsIfBelowThreshold) return null;
-
         var soundFiles = _soundFiles;
-        List<string> names = item.UniqueNameCandidates.Count > 0 ? item.UniqueNameCandidates : string.IsNullOrEmpty(item.UniqueName) ? [] : [item.UniqueName];
-        var custom = soundFiles.Count == 0 ? null : names.Select(x => soundFiles.GetValueOrDefault(x)).FirstOrDefault(x => x != null);
-        if (custom != null && !File.Exists(custom))
-        {
-            LogError($"Unable to find {custom}. It was probably deleted. Reload the sound list to update your preferences");
-            custom = null;
-        }
+        // this runs for every label on the ground every frame, and most drops stop here: cheap, and no unique has a sound of its own
+        if (!worthIt && (soundFiles.Count == 0 || !settings.PlayCustomSoundsIfBelowThreshold)) return null;
 
+        var custom = UniqueSoundOf(item, soundFiles);
         if (custom != null) return custom;
         if (!worthIt) return null;
 
         var builtIn = DefaultDropSound(item);
-        if (!File.Exists(builtIn))
+        if (File.Exists(builtIn)) return builtIn;
+        SoundFileMissing(builtIn);
+        return null;
+    }
+
+    /// <summary>The sound a unique has of its own; for an unidentified one, of the first unique it may be that has one.</summary>
+    private string UniqueSoundOf(CustomItem item, Dictionary<string, string> soundFiles)
+    {
+        if (soundFiles.Count == 0) return null;
+
+        string file = null;
+        if (item.UniqueNameCandidates.Count > 0)
         {
-            // written next to the settings by the sound list reload, tried again at most every few seconds
-            ReloadSoundListSoon();
-            if (!File.Exists(builtIn))
+            foreach (var name in item.UniqueNameCandidates)
             {
-                LogError($"Unable to find the drop sound {builtIn}");
-                return null;
+                if (soundFiles.TryGetValue(name, out file)) break;
             }
         }
+        else if (!string.IsNullOrEmpty(item.UniqueName))
+        {
+            soundFiles.TryGetValue(item.UniqueName, out file);
+        }
 
-        return builtIn;
+        if (file == null || File.Exists(file)) return file;
+        SoundFileMissing(file);
+        return null;
+    }
+
+    private string _missingSoundLogged;
+
+    /// <summary>
+    /// A sound file that is gone (deleted, or its converted copy was removed): the folders are read again, by the render thread,
+    /// which writes the built-in files back and forgets what is no longer there. Logged once per file, not every frame.
+    /// </summary>
+    private void SoundFileMissing(string path)
+    {
+        _soundReloadWanted = true;
+        if (_missingSoundLogged == path) return;
+        _missingSoundLogged = path;
+        LogError($"Unable to find the drop sound {path}, reading the sound folders again");
     }
 
     /// <summary>The sound chosen for the tier of a drop: valuable or extra valuable.</summary>

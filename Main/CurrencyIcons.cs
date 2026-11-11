@@ -40,11 +40,16 @@ public partial class Main
 
     private string IconDirectory => Path.Join(ConfigDirectory, "icons");
 
-    private bool IconsReady => _chaosIcon.Ready && _divineIcon.Ready;
+    private bool AnyIconReady => _chaosIcon.Ready || _divineIcon.Ready;
+
+    /// <summary>Nothing more to do for the icons in this session: each one is a texture, or its file was broken.</summary>
+    private bool IconsSettled => (_chaosIcon.Ready || _chaosIcon.Failed) && (_divineIcon.Ready || _divineIcon.Failed);
+
+    private long _iconRetryAt;
 
     private void StartIconDownload()
     {
-        if (Interlocked.CompareExchange(ref _iconDownloadStarted, 1, 0) != 0) return;
+        if (Environment.TickCount64 < _iconRetryAt || Interlocked.CompareExchange(ref _iconDownloadStarted, 1, 0) != 0) return;
 
         Task.Run(async () =>
         {
@@ -66,17 +71,20 @@ public partial class Main
             }
             catch (Exception ex)
             {
+                // no network right now: tried again in a minute, not given up for the session
+                _iconRetryAt = Environment.TickCount64 + 60_000;
+                Interlocked.Exchange(ref _iconDownloadStarted, 0);
                 if (Settings.DebugSettings.EnableDebugLogging) LogError($"Currency icon download failed: {ex.Message}");
             }
         });
     }
 
     /// <summary>
-    /// Registers the downloaded icons as textures. Called on the render thread, at most once a second until both are in.
+    /// Registers the downloaded icons as textures. Called on the render thread, at most once a second until both are settled.
     /// </summary>
     private void UpdateCurrencyIcons()
     {
-        if (IconsReady || _iconCheckTimer.ElapsedMilliseconds < 1000) return;
+        if (IconsSettled || _iconCheckTimer.ElapsedMilliseconds < 1000) return;
         _iconCheckTimer.Restart();
         StartIconDownload();
         RegisterIcon(_chaosIcon);
@@ -117,7 +125,7 @@ public partial class Main
 
     /// <summary>Icons are a little taller than the text they stand next to, the drawn marks are smaller.</summary>
     private float MarkSizeFor(float textHeight) =>
-        IconsReady ? Math.Clamp(MathF.Round(textHeight * 1.15f), 10f, 40f) : GlyphSizeFor(textHeight);
+        AnyIconReady ? Math.Clamp(MathF.Round(textHeight * 1.15f), 10f, 40f) : GlyphSizeFor(textHeight);
 
     /// <summary>The currency icon centred on a point, or the drawn disc / diamond while there is no icon.</summary>
     private void DrawCurrencyMark(Vector2 center, float size, bool divine, Color fallbackColor)

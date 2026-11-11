@@ -1,7 +1,6 @@
 using ExileCore.PoEMemory;
 using ExileCore.PoEMemory.Components;
 using ExileCore.PoEMemory.Elements.InventoryElements;
-using ExileCore.PoEMemory.FilesInMemory;
 using ExileCore.PoEMemory.MemoryObjects;
 using ExileCore.Shared.Enums;
 using i16xaNe.Ninja.Enums;
@@ -71,9 +70,19 @@ public class CustomItem
     public readonly string GrantedPassiveName;
     public readonly int WombgiftLevel;
 
+    /// <summary>Reading the item from the game failed half way: it has no type and no price, and must not be kept.</summary>
+    public readonly bool ReadFailed;
+
+    /// <summary>When the item was read, and when it was last seen in its cell or label (ticks): for the item caches.</summary>
+    public long ReadAt;
+    public long SeenAt;
+
+    /// <summary>The price data the item was priced with: it is priced again only when new data is loaded.</summary>
+    public object PricedWith;
+
     public MapData MapInfo { get; set; } =  new MapData();
     public CurrencyData CurrencyInfo { get; set; } =  new CurrencyData();
-    public Main.RelevantPriceData PriceData { get; set; } = new Main.RelevantPriceData();
+    public RelevantPriceData PriceData { get; set; } = new();
 
     public static void InitCustomItem(Main core)
     {
@@ -191,7 +200,7 @@ public class CustomItem
                     if (artPath != null)
                     {
                         UniqueNameCandidates = (Core.UniqueArtMapping.GetValueOrDefault(artPath) ?? Enumerable.Empty<string>())
-                            .Where(x => !x.StartsWith("Replica ") || x.StartsWith("Replica Dragonfang's Flight"))
+                            .Where(x => !x.StartsWith("Replica ", StringComparison.Ordinal) || x.StartsWith("Replica Dragonfang's Flight", StringComparison.Ordinal))
                             .ToList();
                     }
                 }
@@ -262,17 +271,7 @@ public class CustomItem
 
                 foreach (var itemList in itemEntity.GetComponent<Mods>().ItemMods)
                 {
-                    if (itemList.RawName.Contains("Shaped "))
-                    {
-                        MapInfo.MapType = MapTypes.Shaped;
-                        break;
-                    }
-                    else if (itemList.RawName.Contains("Elder "))
-                    {
-                        MapInfo.MapType = MapTypes.Elder;
-                        break;
-                    }
-                    else if (itemList.RawName == "InfectedMap")
+                    if (itemList.RawName == "InfectedMap")
                     {
                         MapInfo.MapType = MapTypes.Blighted;
                         break;
@@ -303,6 +302,7 @@ public class CustomItem
         }
         catch (Exception exception)
         {
+            ReadFailed = true;
             if (Core.Settings.DebugSettings.EnableDebugLogging)
                 Core.LogError($"i16xaNe.Ninja, CustomItem: {exception}");
         }
@@ -336,23 +336,23 @@ public class CustomItem
         {
             ItemType = ItemTypes.InscribedUltimatum;
         }
-        else if (ClassName == "MapFragment" && Path.StartsWith("Metadata/Items/Scarabs/"))
+        else if (ClassName == "MapFragment" && Path.StartsWith("Metadata/Items/Scarabs/", StringComparison.Ordinal))
         {
             ItemType = ItemTypes.Scarab;
         }
-        else if (BaseName.EndsWith(" Ducat"))
+        else if (BaseName.EndsWith(" Ducat", StringComparison.Ordinal))
         {
             ItemType = ItemTypes.Ducat;
         }
         else if (ClassName == "StackableCurrency" &&
-                 !BaseName.StartsWith("Crescent Splinter") &&
-                 !BaseName.StartsWith("Simulacrum") &&
-                 !BaseName.EndsWith("Delirium Orb") &&
+                 !BaseName.StartsWith("Crescent Splinter", StringComparison.Ordinal) &&
+                 !BaseName.StartsWith("Simulacrum", StringComparison.Ordinal) &&
+                 !BaseName.EndsWith("Delirium Orb", StringComparison.Ordinal) &&
                  !BaseName.Contains("Essence") &&
-                 !BaseName.EndsWith(" Oil") &&
+                 !BaseName.EndsWith(" Oil", StringComparison.Ordinal) &&
                  !BaseName.Contains("Tattoo ") &&
-                 !BaseName.StartsWith("Omen ") &&
-                 !BaseName.EndsWith("Artifact") &&
+                 !BaseName.StartsWith("Omen ", StringComparison.Ordinal) &&
+                 !BaseName.EndsWith("Artifact", StringComparison.Ordinal) &&
                  !BaseName.Contains("Astragali") &&
                  !BaseName.Contains("Burial Medallion") &&
                  !BaseName.Contains("Scrap Metal") &&
@@ -361,23 +361,21 @@ public class CustomItem
                  !BaseName.Contains("Timeless ") &&
                  BaseName != "Prophecy" &&
                  BaseName != "Charged Compass" &&
-                 ClassName != "MapFragment" &&
-                 !BaseName.EndsWith(" Fossil") &&
-                 !BaseName.StartsWith("Splinter of ") &&
-                 ClassName != "Incubator" &&
-                 !BaseName.EndsWith(" Catalyst") &&
+                 !BaseName.EndsWith(" Fossil", StringComparison.Ordinal) &&
+                 !BaseName.StartsWith("Splinter of ", StringComparison.Ordinal) &&
+                 !BaseName.EndsWith(" Catalyst", StringComparison.Ordinal) &&
                  BaseName != "Valdo's Puzzle Box" &&
-                 !BaseName.StartsWith("Coin of") &&
-                 !BaseName.EndsWith(" Astrolabe") && 
+                 !BaseName.StartsWith("Coin of", StringComparison.Ordinal) &&
+                 !BaseName.EndsWith(" Astrolabe", StringComparison.Ordinal) && 
                  !BaseName.StartsWith("Memory of ", StringComparison.OrdinalIgnoreCase))
         {
             ItemType = ItemTypes.Currency;
         }
-        else if (BaseName.EndsWith(" Astrolabe"))
+        else if (BaseName.EndsWith(" Astrolabe", StringComparison.Ordinal))
         {
             ItemType = ItemTypes.Astrolabe;
         }
-        else if (BaseName.StartsWith("Coin of"))
+        else if (BaseName.StartsWith("Coin of", StringComparison.Ordinal))
         {
             ItemType = ItemTypes.DjinnCoin;
         }
@@ -385,7 +383,7 @@ public class CustomItem
         {
             ItemType = ItemTypes.Wombgift;
         }
-        else if (BaseName.EndsWith(" Catalyst"))
+        else if (BaseName.EndsWith(" Catalyst", StringComparison.Ordinal))
         {
             ItemType = ItemTypes.Catalyst;
         }
@@ -393,7 +391,7 @@ public class CustomItem
         {
             ItemType = ItemTypes.Artifact;
         }
-        else if (BaseName.EndsWith(" Oil"))
+        else if (BaseName.EndsWith(" Oil", StringComparison.Ordinal))
         {
             ItemType = ItemTypes.Oil;
         }
@@ -401,7 +399,7 @@ public class CustomItem
         {
             ItemType = ItemTypes.Tattoo;
         }
-        else if (BaseName.StartsWith("Omen "))
+        else if (BaseName.StartsWith("Omen ", StringComparison.Ordinal))
         {
             ItemType = ItemTypes.Omen;
         }
@@ -413,9 +411,9 @@ public class CustomItem
         {
             ItemType = ItemTypes.Essence;
         }
-        else if (ClassName == "MapFragment" || BaseName.Contains("Timeless ") || BaseName.StartsWith("Simulacrum") ||
-                 ClassName == "StackableCurrency" && BaseName.StartsWith("Splinter of ") ||
-                 BaseName.StartsWith("Crescent Splinter") ||
+        else if (ClassName == "MapFragment" || BaseName.Contains("Timeless ") || BaseName.StartsWith("Simulacrum", StringComparison.Ordinal) ||
+                 ClassName == "StackableCurrency" && BaseName.StartsWith("Splinter of ", StringComparison.Ordinal) ||
+                 BaseName.StartsWith("Crescent Splinter", StringComparison.Ordinal) ||
                  ClassName == "VaultKey" ||
                  BaseName == "Valdo's Puzzle Box" || 
                  BaseName.StartsWith("Memory of ", StringComparison.OrdinalIgnoreCase))
@@ -426,7 +424,7 @@ public class CustomItem
         {
             ItemType = ItemTypes.Map;
         }
-        else if (BaseName.EndsWith(" Fossil"))
+        else if (BaseName.EndsWith(" Fossil", StringComparison.Ordinal))
         {
             ItemType = ItemTypes.Fossil;
         }
@@ -438,11 +436,11 @@ public class CustomItem
         {
             ItemType = ItemTypes.Incubator;
         }
-        else if (BaseName.EndsWith("Delirium Orb"))
+        else if (BaseName.EndsWith("Delirium Orb", StringComparison.Ordinal))
         {
             ItemType = ItemTypes.DeliriumOrbs;
         }
-        else if (BaseName.StartsWith("Vial "))
+        else if (BaseName.StartsWith("Vial ", StringComparison.Ordinal))
         {
             ItemType = ItemTypes.Vials;
         }
@@ -458,7 +456,7 @@ public class CustomItem
             ItemType = ItemTypes.ClusterJewel;
             var passiveCount = itemEntity?.GetComponent<LocalStats>()?.StatDictionary.GetValueOrDefault(ClusterJewelPassiveCountStat) ?? 0;
             const string namePrefix = "Added Small Passive Skills grant: ";
-            var name = itemEntity?.GetComponent<Mods>()?.EnchantedStats.FirstOrDefault(x => x.StartsWith(namePrefix))?.Replace(namePrefix, null).Replace("\n", ", ");
+            var name = itemEntity?.GetComponent<Mods>()?.EnchantedStats.FirstOrDefault(x => x.StartsWith(namePrefix, StringComparison.Ordinal))?.Replace(namePrefix, null).Replace("\n", ", ");
             ClusterJewelData = new ClusterJewelData(name, passiveCount);
         }
         else if (Rarity != ItemRarity.Unique && !IsMirrored && !IsCorrupted)
@@ -543,4 +541,17 @@ public class CustomItem
     {
         return Main.ToLocalName(string.IsNullOrWhiteSpace(UniqueName) ? BaseName : UniqueName);
     }
+}
+
+/// <summary>What poe.ninja says about an item: its price in chaos (a range for an unidentified unique), and how the price moved.</summary>
+public class RelevantPriceData
+{
+    public double MinChaosValue { get; set; }
+    public double MaxChaosValue { get; set; }
+    public double ChangeInLast7Days { get; set; }
+    public List<float?> ChangeSparkline7Days { get; set; } = [];
+
+    /// <summary>Expedition gamble: the prices of the uniques the base may turn into.</summary>
+    public List<double> ItemBasePrices { get; set; } = [];
+    public string DetailsId { get; set; }
 }

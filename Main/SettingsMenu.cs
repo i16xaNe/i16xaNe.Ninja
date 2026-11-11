@@ -28,6 +28,10 @@ public partial class Main
     private static readonly string[] EdgeLabelsEn = ["Outside the cell", "Inside the cell"];
     private static readonly string[] EdgeLabelsRu = ["Снаружи ячейки", "Внутри ячейки"];
 
+    // always in English: it is shown when Russian letters cannot be drawn
+    private const string CyrillicFontHint =
+        "The ExileApi font has no Cyrillic letters, so Russian text would be shown as ????. To fix: ExileApi settings > Core > Fonts > glyph range > Cyrillic, then Apply.";
+
     private bool _menuRussian;
     private int _menuPage;
     private bool _menuShowAll;
@@ -230,21 +234,27 @@ public partial class Main
     /// <summary>RU and EN with their flags. The menu, the panels and the captions switch at once.</summary>
     private void DrawLanguageSwitch()
     {
-        var style = Settings.StyleSettings;
         var size = new Vector2(64, 28);
-        if (LanguageButton("RU", false, _menuRussian, size)) style.Language.Value = StyleSettings.LanguageRussian;
+        if (LanguageButton("RU", false, _menuRussian, size)) SetLanguage(StyleSettings.LanguageRussian);
         ImGui.SameLine(0, 8);
-        if (LanguageButton("EN", true, !_menuRussian, size)) style.Language.Value = StyleSettings.LanguageEnglish;
+        if (LanguageButton("EN", true, !_menuRussian, size)) SetLanguage(StyleSettings.LanguageEnglish);
         if (ImGui.IsItemHovered() || ImGui.IsMouseHoveringRect(ImGui.GetItemRectMin() - new Vector2(size.X + 8, 0), ImGui.GetItemRectMax()))
         {
             if (RussianWanted() && !FontHasCyrillic())
             {
                 // always in English: this is the case when Russian letters cannot be drawn
-                MenuTheme.Tip("The ExileApi font has no Cyrillic letters, so Russian text would be shown as ????. To fix: ExileApi settings > Core > Fonts > glyph range > Cyrillic, then Apply.");
+                MenuTheme.Tip(CyrillicFontHint);
             }
         }
 
         _menuRussian = UseRussianCaptions();
+    }
+
+    private void SetLanguage(string language)
+    {
+        Settings.StyleSettings.Language.Value = language;
+        // the captions of the overlay panels are picked on a timer: now, not in two seconds
+        _styleStateReady = false;
     }
 
     /// <summary>Flag + language code in the framed button style; returns true when a not selected language is clicked.</summary>
@@ -375,6 +385,7 @@ public partial class Main
 
     private void PlayPreview(string path)
     {
+        if (string.IsNullOrEmpty(path)) return;
         // the built-in files are written by the sound list reload
         if (!File.Exists(path)) ReloadSoundList();
         if (File.Exists(path)) PlaySoundFile(path);
@@ -445,7 +456,7 @@ public partial class Main
         MenuHelp(helpEnglish, helpRussian);
     }
 
-    /// <summary>A slider for a short range, a drag field (double click to type) for a long one.</summary>
+    /// <summary>A slider for a short range, a typed number for a long one.</summary>
     private void MenuInt(string id, RangeNode<int> node, string english, string russian, string helpEnglish = null, string helpRussian = null)
     {
         var value = node.Value;
@@ -463,10 +474,7 @@ public partial class Main
         var value = node.Value;
         var label = $"{T(english, russian)}##{id}";
         ImGui.SetNextItemWidth(MenuItemWidth);
-        var changed = node.Max - node.Min > 400
-            ? ImGui.InputFloat(label, ref value, 0, 0, "%.0f")
-            : ImGui.SliderFloat(label, ref value, node.Min, node.Max, "%.2f");
-        if (changed) node.Value = Math.Clamp(value, node.Min, node.Max);
+        if (ImGui.SliderFloat(label, ref value, node.Min, node.Max, "%.2f")) node.Value = Math.Clamp(value, node.Min, node.Max);
         MenuHelp(helpEnglish, helpRussian);
     }
 
@@ -506,9 +514,6 @@ public partial class Main
         ImGui.EndCombo();
         return changed;
     }
-
-    private bool MenuCombo(string id, ListNode node, string english, string russian, Func<string, string> display = null) =>
-        ComboBox($"{T(english, russian)}##{id}", node, display);
 
     private void MenuText(string id, TextNode node, string english, string russian)
     {
@@ -822,7 +827,6 @@ public partial class Main
     private void DrawPricesDetails()
     {
         var overlay = Settings.PriceOverlaySettings;
-        var style = Settings.StyleSettings;
         var data = Settings.DataSourceSettings;
 
         MenuToggle("overlayHover", overlay.DoNotDrawWhileAnItemIsHovered, "Hide them while an item is hovered", "Скрывать, пока курсор наведён на предмет");
@@ -852,50 +856,51 @@ public partial class Main
     {
         var stash = Settings.StashValueSettings;
         if (!ImGui.BeginTable("##stashTabTypes", 4, ImGuiTableFlags.SizingFixedFit | ImGuiTableFlags.RowBg | ImGuiTableFlags.BordersInnerH)) return;
-        ImGui.TableSetupColumn(T("Tab type", "Тип вкладки"));
-        ImGui.TableSetupColumn(T("Prices", "Цены"));
-        ImGui.TableSetupColumn(T("Vertically", "По вертикали"));
-        ImGui.TableSetupColumn(T("Edge", "Край"));
-        ImGui.TableHeadersRow();
-        var verticalLabels = _menuRussian ? VerticalLabelsRu : VerticalLabelsEn;
-        var edgeLabels = _menuRussian ? EdgeLabelsRu : EdgeLabelsEn;
-        foreach (var type in Enum.GetValues<InventoryType>())
+        try
         {
-            var typeName = type.ToString();
-            var layout = stash.GetPriceOverlayLayout(type);
-            ImGui.TableNextRow();
-            ImGui.TableNextColumn();
-            ImGui.AlignTextToFramePadding();
-            ImGui.TextUnformatted(typeName);
-
-            ImGui.TableNextColumn();
-            var enabled = layout.Enabled;
-            if (ImGui.Checkbox($"##stashEnabled{typeName}", ref enabled))
+            ImGui.TableSetupColumn(T("Tab type", "Тип вкладки"));
+            ImGui.TableSetupColumn(T("Prices", "Цены"));
+            ImGui.TableSetupColumn(T("Vertically", "По вертикали"));
+            ImGui.TableSetupColumn(T("Edge", "Край"));
+            ImGui.TableHeadersRow();
+            var verticalLabels = _menuRussian ? VerticalLabelsRu : VerticalLabelsEn;
+            var edgeLabels = _menuRussian ? EdgeLabelsRu : EdgeLabelsEn;
+            foreach (var type in Enum.GetValues<InventoryType>())
             {
-                layout.Enabled = enabled;
-                stash.StashTabPriceOverlayPerType[typeName] = layout;
-            }
+                var typeName = type.ToString();
+                var layout = stash.GetPriceOverlayLayout(type);
+                var enabled = layout.Enabled;
+                var vertical = (int)layout.Vertical;
+                var edge = (int)layout.Edge;
 
-            ImGui.TableNextColumn();
-            var vertical = (int)layout.Vertical;
-            ImGui.SetNextItemWidth(110);
-            if (ImGui.Combo($"##stashVertical{typeName}", ref vertical, verticalLabels, verticalLabels.Length))
-            {
-                layout.Vertical = (PriceOverlayVertical)vertical;
-                stash.StashTabPriceOverlayPerType[typeName] = layout;
-            }
+                ImGui.TableNextRow();
+                ImGui.TableNextColumn();
+                ImGui.AlignTextToFramePadding();
+                ImGui.TextUnformatted(typeName);
 
-            ImGui.TableNextColumn();
-            var edge = (int)layout.Edge;
-            ImGui.SetNextItemWidth(170);
-            if (ImGui.Combo($"##stashEdge{typeName}", ref edge, edgeLabels, edgeLabels.Length))
-            {
-                layout.Edge = (PriceOverlayEdge)edge;
-                stash.StashTabPriceOverlayPerType[typeName] = layout;
+                ImGui.TableNextColumn();
+                var changed = ImGui.Checkbox($"##stashEnabled{typeName}", ref enabled);
+
+                ImGui.TableNextColumn();
+                ImGui.SetNextItemWidth(110);
+                changed |= ImGui.Combo($"##stashVertical{typeName}", ref vertical, verticalLabels, verticalLabels.Length);
+
+                ImGui.TableNextColumn();
+                ImGui.SetNextItemWidth(170);
+                changed |= ImGui.Combo($"##stashEdge{typeName}", ref edge, edgeLabels, edgeLabels.Length);
+
+                // a new layout each time: the one read above may be the default shared by other tab types
+                if (changed)
+                {
+                    stash.SetPriceOverlayLayout(type,
+                        new StashPriceOverlayLayout { Enabled = enabled, Vertical = (PriceOverlayVertical)vertical, Edge = (PriceOverlayEdge)edge });
+                }
             }
         }
-
-        ImGui.EndTable();
+        finally
+        {
+            ImGui.EndTable();
+        }
     }
 
     #endregion
@@ -1152,7 +1157,7 @@ public partial class Main
         var league = Settings.LeagueSpecificSettings;
 
         MenuSection("Tab value panel", "Панель ценности вкладки");
-        MenuInt("stashX", stash.PositionX, "Position X", "Позиция X", "Drag left or right, double click to type a number.", "Тяните влево-вправо, двойной щелчок - ввести число.");
+        MenuInt("stashX", stash.PositionX, "Position X", "Позиция X", "Click and type a number.", "Щёлкните и введите число.");
         MenuInt("stashY", stash.PositionY, "Position Y", "Позиция Y");
         MenuInt("stashTop", stash.TopValuedItemCount, "Most valuable items listed", "Сколько самых ценных предметов показывать");
         MenuToggle("stashBackground", stash.EnableBackground, "Panel background", "Фон панели");
@@ -1236,8 +1241,7 @@ public partial class Main
         if (RussianWanted() && !FontHasCyrillic())
         {
             // always in English: this is the case when Russian letters cannot be drawn
-            MenuColoredText(style.LossColor,
-                "The ExileApi font has no Cyrillic letters, so Russian text would be shown as ????. To fix: ExileApi settings > Core > Fonts > glyph range > Cyrillic, then Apply.");
+            MenuColoredText(style.LossColor, CyrillicFontHint);
         }
 
         RowSwitch("tierOutline", style.OutlineAllPrices, "Outline on every price", "Обводка у всех цен",
@@ -1395,7 +1399,7 @@ public partial class Main
                 var priced = !valuation.IsValuationDisabled(type);
                 if (ImGui.Checkbox($"{type}##valuation{type}", ref priced))
                 {
-                    valuation.UserTouchedValuationDisabledByItemType[type.ToString()] = !priced;
+                    valuation.SetValuationDisabled(type, !priced);
                 }
             }
 

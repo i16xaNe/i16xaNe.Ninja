@@ -1,4 +1,3 @@
-using ExileCore.Shared.Attributes;
 using ExileCore.Shared.Enums;
 using ExileCore.Shared.Interfaces;
 using ExileCore.Shared.Nodes;
@@ -32,26 +31,20 @@ public class Settings : ISettings
     public ToggleNode Enable { get; set; } = new(true);
 }
 
-[Submenu(CollapsedByDefault = true)]
 public class DebugSettings
 {
     public ToggleNode EnableDebugLogging { get; set; } = new(false);
     public HotkeyNodeV2 InspectHoverHotkey { get; set; } = new(Keys.None);
 }
 
-[Submenu(CollapsedByDefault = true)]
 public class DataSourceSettings
 {
-    [IgnoreMenu]
-    public DateTime LastUpdateTime { get; set; } = DateTime.Now;
-
     public RangeNode<int> ItemUpdatePeriodMs { get; set; } = new(250, 1, 2000);
 
     public ListNode League { get; set; } = new();
 
     public ToggleNode UseCustomLeague { get; set; } = new(false);
 
-    [Menu(null, "To be used at your own discretion for any reasons. Press Reload Prices after editing.")]
     public TextNode CustomLeagueName { get; set; } = new("");
 
     public ToggleNode SyncCurrentLeague { get; set; } = new(true);
@@ -62,13 +55,11 @@ public class DataSourceSettings
             ? CustomLeagueName.Value.Trim()
             : League.Value;
 
-    public ToggleNode AutoReload { get; set; } = new();
+    public ToggleNode AutoReload { get; set; } = new(true);
 
-    [Menu(null, "Minutes")]
     public RangeNode<int> ReloadPeriod { get; set; } = new(15, 1, 60);
 }
 
-[Submenu(CollapsedByDefault = true)]
 public class LeagueSpecificSettings
 {
     public ToggleNode ShowMercenaryInventoryPrices { get; set; } = new(true);
@@ -82,34 +73,25 @@ public class LeagueSpecificSettings
     public ToggleNode ShowExpeditionVendorOverlay { get; set; } = new(false);
     public ToggleNode ShowUltimatumOverlay { get; set; } = new(true);
 
-    [Menu(null, "Show the total value of the offered items under the item grid of ritual, vendor and similar windows")]
     public ToggleNode ShowWindowTotals { get; set; } = new(true);
 
-    [Menu(null, "Display chaos equivalent price for items with artifact costs")]
     [JsonProperty("ShowArtifactChaosPricesv2")]
     public ToggleNode ShowArtifactChaosPrices { get; set; } = new(false);
 }
 
-[Submenu(CollapsedByDefault = true)]
 public class InventoryValueSettings
 {
-    [Menu(null, "Calculate value for the inventory")]
     public ToggleNode Show { get; set; } = new(true);
 
-    [Menu(null, "Draw a price strip on every priced item in the inventory")]
     public ToggleNode ShowItemPrices { get; set; } = new(true);
 
-    [Menu(null, "Dock the inventory total above the inventory grid. Turn off to use the fixed position below")]
     public ToggleNode DockTotalToInventory { get; set; } = new(true);
 
-    [Menu(null, "Horizontal position of where the value should be drawn")]
     public RangeNode<int> PositionX { get; set; } = new(100, 0, 5000);
 
-    [Menu(null, "Vertical position of where the value should be drawn")]
     public RangeNode<int> PositionY { get; set; } = new(800, 0, 5000);
 }
 
-[Submenu(CollapsedByDefault = true)]
 public class TradeWindowSettings
 {
     public ToggleNode Show { get; set; } = new(true);
@@ -117,20 +99,17 @@ public class TradeWindowSettings
     public RangeNode<int> OffsetY { get; set; } = new(0, -2000, 2000);
 }
 
-[Submenu(CollapsedByDefault = true)]
 public class HoveredItemSettings
 {
     public ToggleNode Show { get; set; } = new(true);
 
     // new json names: the old ones kept a 0..256 range in saved settings
-    [Menu(null, "Shift from the cursor, can be negative")]
     [JsonProperty("TooltipOffsetX")]
     public RangeNode<int> OffsetX { get; set; } = new(0, -1500, 1500);
 
     [JsonProperty("TooltipOffsetY")]
     public RangeNode<int> OffsetY { get; set; } = new(0, -1500, 1500);
 
-    [Menu(null, "Keep the tooltip at one place of the screen instead of next to the cursor")]
     public ToggleNode FixedPosition { get; set; } = new(false);
 
     public RangeNode<int> FixedX { get; set; } = new(60, 0, 5000);
@@ -138,7 +117,6 @@ public class HoveredItemSettings
     public HoveredItemSparklineSettings Sparkline { get; set; } = new();
 }
 
-[Submenu(CollapsedByDefault = true)]
 public class HoveredItemSparklineSettings
 {
     public ToggleNode Enabled { get; set; } = new(false);
@@ -152,7 +130,6 @@ public class HoveredItemSparklineSettings
     public ColorNode DownTrendColor { get; set; } = new(new Color(242, 89, 89, 255));
 }
 
-[Submenu(CollapsedByDefault = true)]
 public class GroundItemSettings
 {
     public ToggleNode PriceHeistRewards { get; set; } = new(true);
@@ -160,11 +137,9 @@ public class GroundItemSettings
     public ToggleNode OnlyPriceUniquesOnGround { get; set; } = new(false);
     /// <summary>From which value ground items get a price: a value level (0 every priced item .. 3 extra valuable) or a chaos value of your own.</summary>
     public LevelChoice ShowFrom { get; set; } = new(0, 50);
-    [Menu(null, "Text scale of the price plaque next to a ground label. The text never grows taller than the label")]
     [JsonProperty("GroundPlaqueTextScale")]
     public RangeNode<float> GroundPriceTextScale { get; set; } = new(1, 0.5f, 3);
 
-    [Menu(null, "A pulsing golden glow around the most valuable item on the ground")]
     public ToggleNode HighlightBestDrop { get; set; } = new(true);
 
     /// <summary>From which value the most valuable drop glows: a value level (0 any priced item .. 3 extra valuable) or a chaos value of your own.</summary>
@@ -174,7 +149,6 @@ public class GroundItemSettings
 /// <summary>
 /// Banners at the top of the screen for valuable drops. A banner stays until the item is picked up.
 /// </summary>
-[Submenu(CollapsedByDefault = true)]
 public class DropAlertSettings
 {
     public const string StyleBanner = "Banner";
@@ -189,10 +163,8 @@ public class DropAlertSettings
 
     public ToggleNode Enabled { get; set; } = new(true);
 
-    [Menu(null, "Banner: a framed line. Card: name above a large price. Compact: a small pill. Minimal: outlined text with no background")]
     public ListNode Style { get; set; } = new() { Value = StyleBanner };
 
-    [Menu(null, "Size of the alerts: text, icons, spacing")]
     public RangeNode<float> Scale { get; set; } = new(1f, 0.6f, 2.5f);
 
     /// <summary>From which value a drop gets a banner: a value level (1 notable .. 3 extra valuable) or a chaos value of your own. An unidentified unique counts with the most it can be.</summary>
@@ -200,16 +172,13 @@ public class DropAlertSettings
 
     public RangeNode<int> MaxShown { get; set; } = new(5, 1, 12);
 
-    [Menu(null, "Distance from the top of the screen, px")]
     public RangeNode<int> OffsetY { get; set; } = new(70, 0, 2000);
 
     public HotkeyNodeV2 ClearHotkey { get; set; } = new(Keys.None);
 }
 
-[Submenu(CollapsedByDefault = true)]
 public class UniqueIdentificationSettings
 {
-    [Menu(null, "Use if you want to ignore what's in game memory and rely only on your custom/builtin file")]
     public ToggleNode IgnoreGameUniqueArtMapping { get; set; } = new(false);
 
     public ToggleNode ShowRealUniqueNameOnGround { get; set; } = new(true);
@@ -230,16 +199,12 @@ public class UniqueIdentificationSettings
     public ContentNode<TextNode> ExcludedUniques { get; set; } = new ContentNode<TextNode> { EnableControls = true, UseFlatItems = true, ItemFactory = () => new TextNode("") };
 }
 
-[Submenu(CollapsedByDefault = true)]
 public class StashValueSettings
 {
-    [Menu(null, "Calculate value for the current visible stash tab")]
     public ToggleNode Show { get; set; } = new(true);
 
-    [Menu(null, "Horizontal position of where the value should be drawn")]
     public RangeNode<int> PositionX { get; set; } = new(100, 0, 5000);
 
-    [Menu(null, "Vertical position of where the value should be drawn")]
     public RangeNode<int> PositionY { get; set; } = new(100, 0, 5000);
 
     public RangeNode<int> TopValuedItemCount { get; set; } = new(3, 0, 10);
@@ -247,58 +212,81 @@ public class StashValueSettings
     public ToggleNode IgnoreChatPanel { get; set; } = new(false);
     public Dictionary<string, StashPriceOverlayLayout> StashTabPriceOverlayPerType { get; set; } = [];
 
-    private StashPriceOverlayLayout GetDefaultLayout(string type)
-    {
-        if (type is nameof(InventoryType.BlightStash)
-            or nameof(InventoryType.CurrencyStash)
-            or nameof(InventoryType.FragmentStash)
-            or nameof(InventoryType.DelveStash)
-            or nameof(InventoryType.DeliriumStash)
-            or nameof(InventoryType.UltimatumStash))
-        {
-            return new StashPriceOverlayLayout { Vertical = PriceOverlayVertical.Top, Edge = PriceOverlayEdge.Outside };
-        }
+    // tabs with fixed slots read better with the price above the cell; the others have it inside, at the bottom
+    private static readonly StashPriceOverlayLayout AboveCell = new() { Vertical = PriceOverlayVertical.Top, Edge = PriceOverlayEdge.Outside };
+    private static readonly StashPriceOverlayLayout InsideCell = new() { Vertical = PriceOverlayVertical.Bottom, Edge = PriceOverlayEdge.Inside };
 
-        return new StashPriceOverlayLayout { Vertical = PriceOverlayVertical.Bottom, Edge = PriceOverlayEdge.Inside };
-    }
+    private readonly Dictionary<InventoryType, StashPriceOverlayLayout> _layoutByType = new();
 
-    private StashPriceOverlayLayout EffectivePriceOverlayLayout(string typeName)
-    {
-        return StashTabPriceOverlayPerType.TryGetValue(typeName, out var layout) && layout != null ? layout : GetDefaultLayout(typeName);
-    }
-
+    /// <summary>
+    /// Where the price sits in a tab of this type. Asked every frame, so the answer is kept by type.
+    /// The returned layout is shared: change it only through <see cref="SetPriceOverlayLayout"/>.
+    /// </summary>
     public StashPriceOverlayLayout GetPriceOverlayLayout(InventoryType? inventoryType)
     {
-        if (inventoryType == null)
-        {
-            return GetDefaultLayout(null);
-        }
+        if (inventoryType is not { } type) return InsideCell;
+        if (_layoutByType.TryGetValue(type, out var known)) return known;
 
-        var key = inventoryType.Value.ToString();
-        return EffectivePriceOverlayLayout(key);
+        var layout = StashTabPriceOverlayPerType?.TryGetValue(type.ToString(), out var saved) == true && saved != null
+            ? saved
+            : type is InventoryType.BlightStash or InventoryType.CurrencyStash or InventoryType.FragmentStash or InventoryType.DelveStash
+                or InventoryType.DeliriumStash or InventoryType.UltimatumStash
+                ? AboveCell
+                : InsideCell;
+        _layoutByType[type] = layout;
+        return layout;
+    }
+
+    public void SetPriceOverlayLayout(InventoryType type, StashPriceOverlayLayout layout)
+    {
+        (StashTabPriceOverlayPerType ??= [])[type.ToString()] = layout;
+        _layoutByType[type] = layout;
     }
 }
 
-[Submenu(CollapsedByDefault = true)]
 public class ValuationDisablingSettings
 {
-    private static readonly Dictionary<string, bool> DefaultValuationDisabledByItemType = new(StringComparer.OrdinalIgnoreCase)
-    {
-        [nameof(ItemTypes.BaseType)] = true
-    };
+    private Dictionary<string, bool> _touched = [];
+    private bool[] _disabled;
 
-    private static bool DefaultValuationDisabledFor(string typeName) =>
-        DefaultValuationDisabledByItemType.TryGetValue(typeName, out var on) && on;
-
+    /// <summary>Only what the player switched by hand; every other type follows the default: priced, except plain base types.</summary>
     [JsonProperty("ValuationDisabledByItemType")]
-    public Dictionary<string, bool> UserTouchedValuationDisabledByItemType { get; set; } = [];
+    public Dictionary<string, bool> UserTouchedValuationDisabledByItemType
+    {
+        get => _touched;
+        set
+        {
+            _touched = value ?? [];
+            _disabled = null;
+        }
+    }
 
-    private bool EffectiveValuationDisabled(string typeName) =>
-        UserTouchedValuationDisabledByItemType != null && UserTouchedValuationDisabledByItemType.TryGetValue(typeName, out var o) ? o : DefaultValuationDisabledFor(typeName);
+    /// <summary>Asked for every item that is priced, so the answers are kept in a table by type.</summary>
+    public bool IsValuationDisabled(ItemTypes type)
+    {
+        var table = _disabled ??= BuildTable();
+        var index = (int)type;
+        return index >= 0 && index < table.Length && table[index];
+    }
 
-    public bool IsValuationDisabled(ItemTypes type) =>
-        type != ItemTypes.None && EffectiveValuationDisabled(type.ToString());
+    public void SetValuationDisabled(ItemTypes type, bool disabled)
+    {
+        _touched[type.ToString()] = disabled;
+        _disabled = null;
+    }
 
+    private bool[] BuildTable()
+    {
+        var types = Enum.GetValues<ItemTypes>();
+        var table = new bool[types.Max(x => (int)x) + 1];
+        foreach (var type in types)
+        {
+            if (type == ItemTypes.None) continue;
+            table[(int)type] = _touched.TryGetValue(type.ToString(), out var disabled) ? disabled : type == ItemTypes.BaseType;
+        }
+
+        return table;
+    }
 }
 
 /// <summary>
@@ -339,7 +327,6 @@ public class StashPriceOverlayLayout
     public PriceOverlayEdge Edge { get; set; } = PriceOverlayEdge.Outside;
 }
 
-[Submenu(CollapsedByDefault = true)]
 public class PriceOverlaySettings
 {
     public ToggleNode Show { get; set; } = new(true);
@@ -358,7 +345,6 @@ public class PriceOverlaySettings
     public RangeNode<float> MinValueForDisplay { get; set; } = new(1, 0, 15000);
 }
 
-[Submenu(CollapsedByDefault = true)]
 public class VisualPriceSettings
 {
     public RangeNode<int> SignificantDigits { get; set; } = new(2, 0, 2);
@@ -368,14 +354,12 @@ public class VisualPriceSettings
     public RangeNode<int> ValuableColorThreshold { get; set; } = new(50, 0, 100000);
     public RangeNode<int> ExtraValuableColorThreshold { get; set; } = new(500, 0, 100000);
 
-    [Menu(null, "Set to 0 to disable")]
     public RangeNode<float> MaximalValueForFractionalDisplay { get; set; } = new(0.2f, 0, 1);
 }
 
 /// <summary>
 /// Look of the price strips, plaques and value panels. Colour thresholds stay in <see cref="VisualPriceSettings"/>.
 /// </summary>
-[Submenu(CollapsedByDefault = true)]
 public class StyleSettings
 {
     public const string LanguageAuto = "Auto";
@@ -392,22 +376,16 @@ public class StyleSettings
         CurrencyMark.SetListValues([MarkLetter, MarkSymbol, MarkBoth]);
     }
 
-    [Menu(null, "Language of the settings menu and of the captions on value panels. Auto uses Russian only when Windows is in Russian and the ExileApi font glyph range includes Cyrillic")]
     public ListNode Language { get; set; } = new() { Value = LanguageAuto };
 
-    [Menu(null, "How a price tells its currency: the letter D (divine) or C (chaos), the currency icon, or both")]
     public ListNode CurrencyMark { get; set; } = new() { Value = MarkBoth };
 
-    [Menu(null, "Print prices at or above the threshold in divines instead of chaos")]
     public ToggleNode ShowExpensiveInDivines { get; set; } = new(true);
 
-    [Menu(null, "In divines")]
     public RangeNode<float> DivineSwitchThreshold { get; set; } = new(1f, 0.1f, 10f);
 
-    [Menu(null, "Draw a golden frame around extra valuable items and their ground labels")]
     public ToggleNode FrameExtraValuableItems { get; set; } = new(true);
 
-    [Menu(null, "A thin outline around every price strip, faint for cheap items, stronger as the price grows")]
     public ToggleNode OutlineAllPrices { get; set; } = new(true);
 
     public ColorNode NormalTextColor { get; set; } = new(new Color(168, 155, 126));
@@ -416,13 +394,10 @@ public class StyleSettings
     public ColorNode ExtraValuableTextColor { get; set; } = new(new Color(255, 233, 173));
     public ColorNode GoldAccentColor { get; set; } = new(new Color(210, 162, 74));
 
-    [Menu(null, "Top of the plate behind extra valuable prices")]
     public ColorNode PlateTopColor { get; set; } = new(new Color(90, 44, 16));
 
-    [Menu(null, "Bottom of the plate behind extra valuable prices")]
     public ColorNode PlateBottomColor { get; set; } = new(new Color(36, 17, 10));
 
-    [Menu(null, "Background of the price strip on an item")]
     public ColorNode StripBackgroundColor { get; set; } = new(new Color(0, 0, 0, 219));
 
     public ColorNode PanelBackgroundColor { get; set; } = new(new Color(8, 7, 5, 242));
@@ -432,37 +407,19 @@ public class StyleSettings
     public ToggleNode MenuFromTheme { get; set; } = new(true);
 
     /// <summary>How far each panel was dragged from its own place, by panel id.</summary>
-    [IgnoreMenu]
     public Dictionary<string, PanelOffset> PanelOffsets { get; set; } = [];
 
-    [Menu(null, "Trade window: the other side offers more than you do")]
     public ColorNode ProfitColor { get; set; } = new(new Color(126, 200, 120));
 
-    [Menu(null, "Trade window: you offer more than the other side")]
     public ColorNode LossColor { get; set; } = new(new Color(224, 110, 96));
 }
 
-[Submenu(CollapsedByDefault = true)]
 public class SoundNotificationSettings
 {
     public ToggleNode Enabled { get; set; } = new ToggleNode(true);
 
-    public const string StyleChimes = "Chimes";
-    public const string StyleClassic = "Classic";
-
-    public SoundNotificationSettings()
-    {
-        SoundStyle.SetListValues([StyleChimes, StyleClassic]);
-    }
-
-    /// <summary>Replaced by the two sound choices below; a saved "Classic" is moved over to them once.</summary>
-    [IgnoreMenu]
-    public ListNode SoundStyle { get; set; } = new() { Value = StyleChimes };
-
-    [Menu(null, "The sound of a drop worth the threshold below. Any .wav in the sounds folder of the plugin settings can be chosen")]
     public ListNode ValuableSound { get; set; } = new() { Value = "Chime" };
 
-    [Menu(null, "The sound of an extra valuable drop (the threshold is on the Item prices tab)")]
     public ListNode ExtraValuableSound { get; set; } = new() { Value = "Arpeggio" };
 
     public RangeNode<float> Volume { get; set; } = new(1, 0, 2);

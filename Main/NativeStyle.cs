@@ -1,4 +1,3 @@
-using ExileCore.Shared.Enums;
 using ExileCore.Shared.Helpers;
 using ImGuiNET;
 using i16xaNe.Ninja.Settings;
@@ -171,17 +170,13 @@ public partial class Main
         return 1;
     }
 
-    /// <summary>
-    /// The chaos value where a value level starts: 1 notable, 2 valuable, 3 extra valuable; 0 is every priced item.
-    /// One set of three numbers drives the price colours, the ground, the glow, the banners and the sound.
-    /// </summary>
+    /// <summary>The chaos value where a price colour level starts: 1 notable, 2 valuable, 3 extra valuable.</summary>
     private double LevelFloor(int level)
     {
         var v = Settings.VisualPriceSettings;
         return level switch
         {
-            <= 0 => double.Epsilon,
-            1 => v.SemiValuableColorThreshold.Value,
+            <= 1 => v.SemiValuableColorThreshold.Value,
             2 => v.ValuableColorThreshold.Value,
             _ => v.ExtraValuableColorThreshold.Value,
         };
@@ -228,15 +223,17 @@ public partial class Main
 
     #region Number formatting
 
+    // prices are formatted for every strip and plaque every frame: the format strings are made once
+    private static readonly string[] CompactFormats = ["#,##0", "#,##0.#", "#,##0.##", "#,##0.###"];
+
     private static string FormatCompact(double value, int maxDecimals)
     {
         if (double.IsNaN(value)) return "NaN";
         var abs = Math.Abs(value);
         if (double.IsInfinity(value) || abs >= 1e12) return value.ToString("0.#E+0", CultureInfo.InvariantCulture);
 
-        var decimals = abs >= 100 ? 0 : abs >= 10 ? Math.Min(maxDecimals, 1) : maxDecimals;
-        var format = decimals > 0 ? "#,##0." + new string('#', decimals) : "#,##0";
-        return Math.Round((decimal)value, decimals).ToString(format, CultureInfo.InvariantCulture).Replace(',', ' ');
+        var decimals = Math.Clamp(abs >= 100 ? 0 : abs >= 10 ? Math.Min(maxDecimals, 1) : maxDecimals, 0, CompactFormats.Length - 1);
+        return Math.Round((decimal)value, decimals).ToString(CompactFormats[decimals], CultureInfo.InvariantCulture).Replace(',', ' ');
     }
 
     private string FormatChaos(double chaosValue) => FormatCompact(chaosValue, Settings.VisualPriceSettings.SignificantDigits.Value);
@@ -478,16 +475,40 @@ public partial class Main
         }
     }
 
+    private readonly Dictionary<(string Text, int Width), string> _fittedText = new();
+    private long _fittedTextClearedAt;
+
+    /// <summary>
+    /// The text cut to a width, ending in ".." when it was cut. Panels ask every frame for the same few names, so the answers
+    /// are kept; they are dropped every few seconds, which also follows a changed font.
+    /// </summary>
     private string FitText(string text, float maxWidth)
     {
-        if (string.IsNullOrEmpty(text) || Graphics.MeasureText(text).X <= maxWidth) return text ?? "";
-        var length = text.Length;
-        while (length > 3 && Graphics.MeasureText(text[..length] + "..").X > maxWidth)
+        if (string.IsNullOrEmpty(text)) return "";
+
+        var now = Environment.TickCount64;
+        if (now - _fittedTextClearedAt > 5000 || _fittedText.Count > 256)
         {
-            length--;
+            _fittedText.Clear();
+            _fittedTextClearedAt = now;
         }
 
-        return text[..length].TrimEnd() + "..";
+        var key = (text, (int)maxWidth);
+        if (_fittedText.TryGetValue(key, out var fitted)) return fitted;
+
+        fitted = text;
+        if (Graphics.MeasureText(text).X > maxWidth)
+        {
+            var length = text.Length;
+            while (length > 3 && Graphics.MeasureText(text[..length] + "..").X > maxWidth)
+            {
+                length--;
+            }
+
+            fitted = text[..length].TrimEnd() + "..";
+        }
+
+        return _fittedText[key] = fitted;
     }
 
     private void DrawPanelRule(float left, float right, float centerY)
@@ -603,8 +624,7 @@ public partial class Main
             var windowSize = ImGui.GetWindowSize();
             var lineHeight = ImGui.GetTextLineHeight();
             // the tooltip is a panel: prices carry the currency icon, never a letter
-            const bool symbols = true;
-            var mark = IconsReady ? Math.Min(MarkSizeFor(lineHeight), lineHeight + 3) : GlyphSizeFor(lineHeight) + 1;
+            var mark = AnyIconReady ? Math.Min(MarkSizeFor(lineHeight), lineHeight + 3) : GlyphSizeFor(lineHeight) + 1;
 
             // one value column for the whole tooltip, just past the widest caption.
             // SameLine counts from the window edge, the content starts after the padding: GetCursorStartPos has both.
@@ -684,7 +704,7 @@ public partial class Main
             {
                 Text(labelColor, row.Text);
                 ImGui.SameLine(valueColumn);
-                if (symbols) Mark(row.Divine);
+                Mark(row.Divine);
                 Text(row.ValueColor ?? (row.Divine ? divineColor : chaosColor), row.Value);
             }
 
@@ -749,8 +769,9 @@ public partial class Main
             return new PriceSegment(text + (letters ? inDivines ? DivineLetter : ChaosLetter : ""), inDivines);
         }
 
-        var high = Part(maxChaos);
+        // nearly every item has one price: it is formatted once
         if (maxChaos <= minChaos) return [Part(minChaos)];
+        var high = Part(maxChaos);
         var low = Part(minChaos);
         return low == high ? [high] : [low, new PriceSegment("-", null), high];
     }

@@ -15,7 +15,7 @@ public class StashOverview
     [JsonProperty("lines")]
     public List<Line> Lines { get; set; } = [];
 
-    public class Line : INameAndDetailsId
+    public class Line
     {
         public string Name { get; set; }
         public string BaseType { get; set; }
@@ -30,7 +30,18 @@ public class StashOverview
         public string DetailsId { get; set; }
         public Sparkline Sparkline { get; set; }
         public Sparkline LowConfidenceSparkline { get; set; }
+        public List<Modifier> ExplicitModifiers { get; set; }
         public List<Modifier> MutatedModifiers { get; set; }
+
+        private ModMatcher.Pattern[] _explicitPatterns;
+        private ModMatcher.Pattern[] _mutatedPatterns;
+
+        /// <summary>The explicit mods every item of this line has, ready to be compared with an item's mods.</summary>
+        internal ModMatcher.Pattern[] ExplicitPatterns =>
+            _explicitPatterns ??= ModMatcher.Parse(ExplicitModifiers?.Where(x => x is { Optional: not true }).Select(x => x.Text));
+
+        /// <summary>The Foulborn mods of this line.</summary>
+        internal ModMatcher.Pattern[] MutatedPatterns => _mutatedPatterns ??= ModMatcher.Parse(MutatedModifiers?.Select(x => x?.Text));
 
         /// <summary>The price history to show: the regular one, or the low confidence one when poe.ninja has only that.</summary>
         [JsonIgnore]
@@ -46,6 +57,9 @@ public class StashOverview
     public class Modifier
     {
         public string Text { get; set; }
+
+        /// <summary>A mod only some items of the line have.</summary>
+        public bool? Optional { get; set; }
     }
 
     private ILookup<string, Line> _byName;

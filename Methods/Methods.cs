@@ -10,7 +10,6 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text.RegularExpressions;
 using ExileCore;
-using ExileCore.PoEMemory;
 using ExileCore.PoEMemory.FilesInMemory;
 using Color = SharpDX.Color;
 
@@ -55,25 +54,59 @@ public partial class Main
     private double DivinePrice =>
         CollectedData?.Currency.LinesByName.TryGetValue("Divine Orb", out var divine) == true ? divine.ChaosEquivalent : 0;
 
-    private List<NormalInventoryItem> GetInventoryItems()
-    {
-        var inventory = GameController.Game.IngameState.IngameUi.InventoryPanel;
-        return !inventory.IsVisible ? null : inventory[InventoryIndex.PlayerInventory].VisibleInventoryItems.ToList();
-    }
+    /// <summary>How long an item read from a cell is kept before it is read again, plus a share of a second that differs by cell.</summary>
+    private const int ItemReuseMs = 2000;
 
-    private static List<CustomItem> FormatItems(IEnumerable<NormalInventoryItem> itemList)
+    /// <summary>Items read from the game by (cell, item entity): the stash, the inventory and league windows.</summary>
+    private readonly Dictionary<(long Cell, long Entity), CustomItem> _itemCache = new();
+    private long _itemCachePrunedAt;
+
+    /// <summary>
+    /// The items in the given cells. Reading an item is the costly part of a refresh (a dozen components and, for a unique, every
+    /// mod text), and nearly all items are the same from one refresh to the next: an item is kept for its cell for about two
+    /// seconds, and read again at once when its stack changes. The cells do not all run out together, so the work is spread.
+    /// </summary>
+    private List<CustomItem> FormatItems(IEnumerable<NormalInventoryItem> cells)
     {
-        return itemList.Where(x => x?.Item?.IsValid == true).Select(inventoryItem => new CustomItem(inventoryItem)).ToList();
+        var now = Environment.TickCount64;
+        var result = new List<CustomItem>();
+        foreach (var cell in cells)
+        {
+            if (cell?.Item is not { IsValid: true } entity) continue;
+
+            var key = (cell.Address, entity.Address);
+            if (_itemCache.TryGetValue(key, out var known) &&
+                now - known.ReadAt < ItemReuseMs + (cell.Address >> 4) % 700 &&
+                known.CurrencyInfo.StackSize == (entity.TryGetComponent<ExileCore.PoEMemory.Components.Stack>(out var stack) ? stack.Size : 1))
+            {
+                known.SeenAt = now;
+                result.Add(known);
+                continue;
+            }
+
+            var item = new CustomItem(cell) { ReadAt = now, SeenAt = now };
+            // an item whose read failed is not kept: the next refresh tries again
+            if (item.ReadFailed) _itemCache.Remove(key);
+            else _itemCache[key] = item;
+            result.Add(item);
+        }
+
+        // cells that are no longer shown leave the cache
+        if (now - _itemCachePrunedAt > 5000)
+        {
+            _itemCachePrunedAt = now;
+            foreach (var stale in _itemCache.Where(x => now - x.Value.SeenAt > 5000).Select(x => x.Key).ToList())
+            {
+                _itemCache.Remove(stale);
+            }
+        }
+
+        return result;
     }
 
     private static bool TryGetShardParent(string shardBaseName, out string shardParent)
     {
         return ShardMapping.TryGetValue(shardBaseName, out shardParent);
-    }
-
-    private static bool MatchesMutatedModifiers(HashSet<string> foulbornMods, IEnumerable<string> mutatedModifierTexts)
-    {
-        return foulbornMods.SetEquals(mutatedModifierTexts ?? Enumerable.Empty<string>());
     }
 
     private static readonly Regex TokenSplitter = new(@"[^\p{L}\p{N}]+", RegexOptions.Compiled);
@@ -140,55 +173,34 @@ public partial class Main
     private const int HoverRefreshMs = 250;
     private ((long Icon, long Entity, CollectiveApiData Data) Key, long At, CustomItem Item) _hoveredCache;
 
+    /// <summary>The item under the cursor, priced. Runs inside Guarded: a failed read is logged there, not every frame.</summary>
     private void GetHoveredItem()
     {
-        try
-        {
-            var uiHover = GameController.Game.IngameState.UIHover;
-            if (uiHover.Address != 0 && uiHover.AsObject<HoverItemIcon>().ToolTipType != ToolTipType.ItemInChat)
-            {
-                var inventoryItemIcon = uiHover.AsObject<NormalInventoryItem>();
-                var tooltip = inventoryItemIcon.Tooltip;
-                var poeEntity = inventoryItemIcon.Item;
-                if (tooltip != null && poeEntity.Address != 0 && poeEntity.IsValid)
-                {
-                    // the same item under the cursor is read and priced again only a few times a second, not every frame;
-                    // a stack split or a price reload changes the key at once
-                    var key = (inventoryItemIcon.Address, poeEntity.Address, CollectedData);
-                    var now = Environment.TickCount64;
-                    if (_hoveredCache.Item != null && _hoveredCache.Key == key && now - _hoveredCache.At < HoverRefreshMs)
-                    {
-                        HoveredItem = _hoveredCache.Item;
-                    }
-                    else if (GameController.Files.BaseItemTypes.Translate(poeEntity.Path) != null)
-                    {
-                        HoveredItem = new CustomItem(inventoryItemIcon);
-                        if (HoveredItem.ItemType != ItemTypes.None)
-                            GetValue(HoveredItem);
-                        _hoveredCache = (key, now, HoveredItem);
-                    }
+        var uiHover = GameController.Game.IngameState.UIHover;
+        if (uiHover is not { Address: not 0 } || uiHover.AsObject<HoverItemIcon>().ToolTipType == ToolTipType.ItemInChat) return;
 
-                    if (HoveredItem != null && Settings.DebugSettings.InspectHoverHotkey.PressedOnce())
-                    {
-                        _inspectedItem = HoveredItem;
-                    }
-                }
-            }
+        var inventoryItemIcon = uiHover.AsObject<NormalInventoryItem>();
+        if (inventoryItemIcon.Tooltip == null || inventoryItemIcon.Item is not { Address: not 0, IsValid: true } poeEntity) return;
 
-            HoveredItemTooltipRect = HoveredItem?.Element?.Tooltip?.GetClientRectCache;
-        }
-        catch (Exception ex)
+        // the same item under the cursor is read and priced again only a few times a second, not every frame;
+        // a stack split or a price reload changes the key at once
+        var key = (inventoryItemIcon.Address, poeEntity.Address, CollectedData);
+        var now = Environment.TickCount64;
+        if (_hoveredCache.Item != null && _hoveredCache.Key == key && now - _hoveredCache.At < HoverRefreshMs)
         {
-            DebugWindow.LogError($"Failed to get the hovered item: {ex}");
+            HoveredItem = _hoveredCache.Item;
         }
-    }
+        else if (GameController.Files.BaseItemTypes.Translate(poeEntity.Path) != null)
+        {
+            HoveredItem = new CustomItem(inventoryItemIcon);
+            if (HoveredItem.ItemType != ItemTypes.None)
+                GetValue(HoveredItem);
+            _hoveredCache = (key, now, HoveredItem);
+        }
 
-    private void GetValue(IEnumerable<CustomItem> items)
-    {
-        foreach (var customItem in items)
-        {
-            GetValue(customItem);
-        }
+        if (HoveredItem == null) return;
+        if (Settings.DebugSettings.InspectHoverHotkey.PressedOnce()) _inspectedItem = HoveredItem;
+        HoveredItemTooltipRect = HoveredItem.Element?.Tooltip?.GetClientRectCache;
     }
 
     private T GetValue<T>(T items) where T : IReadOnlyCollection<CustomItem>
@@ -248,6 +260,11 @@ public partial class Main
 
     private void GetValue(CustomItem item)
     {
+        var data = CollectedData;
+        // an item kept between refreshes is priced once per price load
+        if (data != null && ReferenceEquals(item.PricedWith, data)) return;
+        item.PricedWith = data;
+
         // an item may be priced again after a reload: nothing of the old price stays
         var price = item.PriceData;
         price.MinChaosValue = 0;
@@ -256,7 +273,6 @@ public partial class Main
         price.ChangeSparkline7Days = [];
         price.DetailsId = null;
 
-        var data = CollectedData;
         try
         {
             if (data == null || item.BaseName == null || item.BaseName.Contains("Rogue's Marker") ||
@@ -330,7 +346,7 @@ public partial class Main
         }
         catch (Exception ex)
         {
-            if (Settings.DebugSettings.EnableDebugLogging) LogMessage($"{GetCurrentMethod()}.GetValue() {item.BaseName}: {ex.Message}", 5, Color.Red);
+            if (Settings.DebugSettings.EnableDebugLogging) LogMessage($"Unable to price {item.BaseName}: {ex.Message}", 5, Color.Red);
         }
         finally
         {
@@ -417,24 +433,29 @@ public partial class Main
     private static void PriceGem(CustomItem item, CollectiveApiData data)
     {
         var name = !string.IsNullOrEmpty(item.GemName) ? item.GemName : item.BaseName;
-        var fitting = data.SkillGems.Named(name).ToList();
-        if (fitting.Count == 0) return;
+        var named = data.SkillGems.Named(name).ToList();
+        if (named.Count == 0) return;
+
+        // a listing above the item's level or quality is another, dearer gem (a corrupted 20/20 is not a 20/23):
+        // it is used only when nothing at or below the item is listed
+        var atMost = named.Where(x => (x.GemLevel ?? 0) <= item.GemLevel && (x.GemQuality ?? 0) <= item.Quality).ToList();
 
         // the closest listing: same level, corruption and quality first, then nearby quality, never a higher level
-        var best = MoreLinq.MoreEnumerable.Maxima(fitting, x =>
+        var ranked = (atMost.Count > 0 ? atMost : named).Select(x =>
         {
             var level = x.GemLevel ?? 0;
             var quality = x.GemQuality ?? 0;
-            return (level == item.GemLevel,
+            return (Line: x, Rank: (level == item.GemLevel,
                 (x.Corrupted ?? false) == item.IsCorrupted,
                 quality == item.Quality,
                 quality == item.Quality switch { > 15 and < 21 => 20, var o => o },
                 quality <= item.Quality,
                 level > item.GemLevel ? -level : 0,
-                level + quality);
+                level + quality));
         }).ToList();
 
-        var cheapest = best.MinBy(x => x.ChaosValue ?? 0)!;
+        var best = ranked.Max(x => x.Rank);
+        var cheapest = ranked.Where(x => x.Rank.Equals(best)).MinBy(x => x.Line.ChaosValue ?? 0).Line;
         SetPrice(item, cheapest.ChaosValue ?? 0, cheapest);
     }
 
@@ -475,8 +496,9 @@ public partial class Main
     }
 
     /// <summary>
-    /// A unique by its name, or by every name an unidentified one may be. Narrowed by links, by Foulborn mods and by the
-    /// variant in its mods; what stays more than one line is shown as a range.
+    /// A unique by its name, or by every name an unidentified one may be. poe.ninja keeps several lines for many uniques;
+    /// they are narrowed by the item's base, its links, its Foulborn mods and its own mods. What stays more than one line is
+    /// shown as a range.
     /// </summary>
     private static void PriceUnique(CustomItem item, StashOverview source, bool byLinks)
     {
@@ -484,6 +506,15 @@ public partial class Main
         if (item.FoulbornMods.Count > 0 && !string.IsNullOrEmpty(name)) name = $"Foulborn {name}";
 
         var lines = source.Named(name).Concat(item.UniqueNameCandidates.SelectMany(source.Named)).Distinct().ToList();
+
+        // one line per base for uniques found on several (Doryani's Delusion on six boots, The Searing Touch on two staves,
+        // from 3c to millions): the line of the item's own base
+        if (lines.Count > 1 && !string.IsNullOrEmpty(item.BaseName))
+        {
+            var sameBase = lines.Where(x => x.BaseType == item.BaseName).ToList();
+            if (sameBase.Count > 0) lines = sameBase;
+        }
+
         if (byLinks)
         {
             lines = item.LargestLink switch
@@ -495,12 +526,26 @@ public partial class Main
             };
         }
 
-        if (lines.Where(x => MatchesMutatedModifiers(item.FoulbornMods, x.MutatedModifiers?.Select(m => m.Text))).ToList() is { Count: > 0 } refined)
+        if (lines.Count > 1)
         {
-            lines = refined;
+            var mutated = ModMatcher.Parse(item.FoulbornMods);
+            if (lines.Where(x => ModMatcher.SameMutatedMods(x, mutated)).ToList() is { Count: > 0 } sameMutated) lines = sameMutated;
         }
 
-        lines = RefineByVariant(lines, x => x.Variant, item);
+        if (lines.Count > 1)
+        {
+            // the variant ("4 Flasks", "2 Jewels", "5 passives") by the item's own mods against the mods of each line
+            var byMods = ModMatcher.RefineByMods(lines, item.ModTexts);
+            if (byMods.Count < lines.Count)
+            {
+                lines = byMods;
+            }
+            else if (lines.Any(x => x.ExplicitPatterns.Length == 0))
+            {
+                // poe.ninja lists no mods for some lines (Mageblood "5 Flasks"): there the name of the variant is looked for in the mods
+                lines = RefineByVariant(lines, x => x.Variant, item);
+            }
+        }
 
         switch (lines.Count)
         {
@@ -555,7 +600,8 @@ public partial class Main
                 GetValue(sacItem);
                 var give = sacItem.PriceData.MinChaosValue;
                 var get = give / halfStack * fullStack;
-                price.MinChaosValue = get - give;
+                // what the trial adds; never below zero, the totals of a tab add it up
+                price.MinChaosValue = Math.Max(0, get - give);
                 SetPriceChangeData(price, sacItem.PriceData.ChangeInLast7Days, sacItem.PriceData.ChangeSparkline7Days);
                 price.DetailsId = $"ultimatum-inscribed-div-{sacItem.PriceData.DetailsId}";
                 item.Ultimatum = new UltimatumDeal($"{halfStack} x {sacItem}", give, $"{fullStack} x {sacItem}", get);
@@ -570,7 +616,7 @@ public partial class Main
                 GetValue(sacItem);
                 var gainItem = new CustomItem(gainUniqueName, FindUniqueType(gainUniqueName) ?? ItemTypes.None) { MapInfo = { MapTier = 16 } };
                 GetValue(gainItem);
-                price.MinChaosValue = gainItem.PriceData.MinChaosValue - sacItem.PriceData.MinChaosValue;
+                price.MinChaosValue = Math.Max(0, gainItem.PriceData.MinChaosValue - sacItem.PriceData.MinChaosValue);
                 price.DetailsId = $"ultimatum-inscribed-unique-{sacItem.PriceData.DetailsId}-{gainItem.PriceData.DetailsId}";
                 item.Ultimatum = new UltimatumDeal(sacItem.ToString(), sacItem.PriceData.MinChaosValue, gainItem.ToString(), gainItem.PriceData.MinChaosValue);
                 break;
@@ -580,97 +626,45 @@ public partial class Main
 
     /// <summary>
     /// What a chanced base may turn into, for the Expedition gamble window: the price of every unique on that base.
+    /// The kind of item is told by its class and components, not by its rarity: the stock is not unique yet.
     /// </summary>
     private void GetValueHaggle(CustomItem item)
     {
+        item.PriceData.ItemBasePrices.Clear();
         var data = CollectedData;
-        if (data == null || item.BaseName == null) return;
+        if (data == null || string.IsNullOrEmpty(item.BaseName)) return;
 
-        var outcomes = item.ItemType switch
+        IEnumerable<StashOverview.Line> outcomes;
+        if (item.ClassName is "Amulet" or "Ring" or "Belt")
         {
-            ItemTypes.UniqueArmour => data.UniqueArmours.ByBaseType[item.BaseName].Where(x => x.Links is null or < 5),
-            ItemTypes.UniqueWeapon => data.UniqueWeapons.ByBaseType[item.BaseName].Where(x => x.Links is null or < 5),
-            ItemTypes.UniqueAccessory => data.UniqueAccessories.ByBaseType[item.BaseName],
+            outcomes = data.UniqueAccessories.ByBaseType[item.BaseName];
+        }
+        else if (item.ClassName is "Jewel" or "AbyssJewel")
+        {
             // jewel lines name the base only in their id ("...-cobalt-jewel")
-            ItemTypes.UniqueJewel => (data.UniqueJewels.Lines ?? []).Where(x =>
-                x?.DetailsId?.Contains(item.BaseName.ToLowerInvariant().Replace(" ", "-"), StringComparison.Ordinal) == true),
-            _ => Enumerable.Empty<StashOverview.Line>(),
-        };
+            var idPart = item.BaseName.ToLowerInvariant().Replace(" ", "-");
+            outcomes = (data.UniqueJewels.Lines ?? []).Where(x => x?.DetailsId?.Contains(idPart, StringComparison.Ordinal) == true);
+        }
+        else if (item.ClassName == "Quiver" || item.Entity?.HasComponent<Armour>() == true)
+        {
+            outcomes = data.UniqueArmours.ByBaseType[item.BaseName].Where(x => x.Links is null or < 5);
+        }
+        else if (item.Entity?.HasComponent<Weapon>() == true)
+        {
+            outcomes = data.UniqueWeapons.ByBaseType[item.BaseName].Where(x => x.Links is null or < 5);
+        }
+        else
+        {
+            return;
+        }
 
         foreach (var line in outcomes)
         {
-            if (line.ChaosValue is { } chaos && line.Name != null && line.DetailsId != null && line.IsChanceable())
+            // a Replica cannot be chanced
+            if (line.ChaosValue is { } chaos && line.Name?.StartsWith("Replica ", StringComparison.Ordinal) == false)
             {
                 item.PriceData.ItemBasePrices.Add(chaos);
             }
         }
-    }
-
-    private bool ShouldUpdateValues()
-    {
-        if (StashUpdateTimer.ElapsedMilliseconds > Settings.DataSourceSettings.ItemUpdatePeriodMs)
-        {
-            StashUpdateTimer.Restart();
-            if (Settings.DebugSettings.EnableDebugLogging) { LogMessage($"{GetCurrentMethod()} ValueUpdateTimer.Restart()", 5, Color.DarkGray); }
-        }
-        else
-        {
-            return false;
-        }
-        // TODO: Get inventory items and not just stash tab items, this will be done at a later date
-        try
-        {
-            // the item list feeds the tab total, the price strips and the league window totals, any one keeps it alive
-            if (!Settings.StashValueSettings.Show && !Settings.PriceOverlaySettings.Show && !Settings.LeagueSpecificSettings.ShowWindowTotals)
-            {
-                if (Settings.DebugSettings.EnableDebugLogging) { LogMessage($"{GetCurrentMethod()}.ShouldUpdateValues() Stash is not visible", 5, Color.DarkGray); }
-                return false;
-            }
-        }
-        catch (Exception)
-        {
-            if (Settings.DebugSettings.EnableDebugLogging) LogMessage($"{GetCurrentMethod()}.ShouldUpdateValues()", 5, Color.DarkGray);
-            return false;
-        }
-
-        if (Settings.DebugSettings.EnableDebugLogging) LogMessage($"{GetCurrentMethod()}.ShouldUpdateValues() == True", 5, Color.LimeGreen);
-        return true;
-    }
-
-    private bool ShouldUpdateValuesInventory()
-    {
-        if (InventoryUpdateTimer.ElapsedMilliseconds > Settings.DataSourceSettings.ItemUpdatePeriodMs)
-        {
-            InventoryUpdateTimer.Restart();
-            if (Settings.DebugSettings.EnableDebugLogging) { LogMessage($"{GetCurrentMethod()} ValueUpdateTimer.Restart()", 5, Color.DarkGray); }
-        }
-        else
-        {
-            return false;
-        }
-        // TODO: Get inventory items and not just stash tab items, this will be done at a later date
-        try
-        {
-            if (!Settings.InventoryValueSettings.Show.Value || !GameController.Game.IngameState.IngameUi.InventoryPanel.IsVisible)
-            {
-                if (Settings.DebugSettings.EnableDebugLogging) { LogMessage($"{GetCurrentMethod()}.ShouldUpdateValuesInventory() Inventory is not visible", 5, Color.DarkGray); }
-                return false;
-            }
-
-            // Dont continue if the stash page isnt even open
-            if (GameController.Game.IngameState.IngameUi.InventoryPanel[InventoryIndex.PlayerInventory].VisibleInventoryItems == null)
-            {
-                if (Settings.DebugSettings.EnableDebugLogging) LogMessage($"{GetCurrentMethod()}.ShouldUpdateValuesInventory() Items == null", 5, Color.DarkGray);
-                return false;
-            }
-        }
-        catch (Exception)
-        {
-            if (Settings.DebugSettings.EnableDebugLogging) LogMessage($"{GetCurrentMethod()}.ShouldUpdateValuesInventory()", 5, Color.DarkGray);
-            return false;
-        }
-
-        if (Settings.DebugSettings.EnableDebugLogging) LogMessage($"{GetCurrentMethod()}.ShouldUpdateValuesInventory() == True", 5, Color.LimeGreen);
-        return true;
     }
 }

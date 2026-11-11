@@ -4,7 +4,6 @@ using Newtonsoft.Json;
 using i16xaNe.Ninja.API.PoeNinja;
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -21,7 +20,6 @@ public partial class Main : BaseSettingsPlugin<Settings.Settings>
     internal const string DefaultWav = "default.wav";
     private int _updating;
     public Dictionary<string, List<string>> UniqueArtMapping = new Dictionary<string, List<string>>();
-    private Dictionary<string, string> _soundFiles = [];
 
     public override bool Initialise()
     {
@@ -58,8 +56,9 @@ public partial class Main : BaseSettingsPlugin<Settings.Settings>
             return customItem.PriceData.MinChaosValue;
         });
 
-        MigrateSoundStyle();
         ReloadSoundList();
+        // also built on every area change; here for a plugin loaded while already in an area
+        Guarded("unique art mapping", () => UniqueArtMapping = GetUniqueArtMapping());
 
         return true;
     }
@@ -71,47 +70,6 @@ public partial class Main : BaseSettingsPlugin<Settings.Settings>
         {
             File.WriteAllText(Path.Join(DirectoryFullName, CustomUniqueArtMappingPath), JsonConvert.SerializeObject(mapping, Formatting.Indented));
         }
-    }
-
-    private long _soundListReloadedAt;
-
-    /// <summary>A reload no one asked for (an empty list, a missing file): at most every few seconds, never every frame.</summary>
-    private void ReloadSoundListSoon()
-    {
-        var now = Environment.TickCount64;
-        if (_soundListReloadedAt != 0 && now - _soundListReloadedAt < 5000) return;
-        _soundListReloadedAt = now;
-        ReloadSoundList();
-    }
-
-    private void ReloadSoundList()
-    {
-        // the classic sound lies next to the settings, as it always did
-        var defaultPath = Path.Join(ConfigDirectory, DefaultWav);
-        if (!File.Exists(defaultPath))
-        {
-            using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream(DefaultWav);
-            if (stream != null)
-            {
-                using var file = File.OpenWrite(defaultPath);
-                stream.CopyTo(file);
-            }
-        }
-
-        var usedCache = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        ReloadSoundLibrary(usedCache);
-
-        // sounds of single uniques: "Mageblood.wav" or "Mageblood.mp3" next to the settings
-        try
-        {
-            _soundFiles = ScanSoundFolder(ConfigDirectory, usedCache, null);
-        }
-        catch (Exception ex)
-        {
-            LogError($"Unable to read the sounds of single uniques: {ex.Message}");
-        }
-
-        RemoveUnusedSoundCopies(usedCache);
     }
 
     public override void AreaChange(AreaInstance area)
@@ -237,18 +195,26 @@ public partial class Main : BaseSettingsPlugin<Settings.Settings>
             leagueList.Add(playerLeague);
         }
 
+        var listKnown = false;
         try
         {
-            // the start waits for this list, so it gets a short timeout: offline, the saved league is used
+            // the start waits for this list, so it gets a short timeout
             var leagueListFromUrl = Utils.DownloadFromUrl("https://poe.ninja/poe1/api/data/index-state", TimeSpan.FromSeconds(8)).GetAwaiter().GetResult();
             var leagueData = JsonConvert.DeserializeObject<NinjaLeagueListRootObject>(leagueListFromUrl);
             if (leagueData?.economyLeagues != null)
-                leagueList.UnionWith(leagueData.economyLeagues.Select(league => league.name));
+            {
+                leagueList.UnionWith(leagueData.economyLeagues.Select(league => league.name).Where(name => !string.IsNullOrEmpty(name)));
+                listKnown = true;
+            }
         }
         catch (Exception ex)
         {
-            LogError($"Failed to download the league list: {ex}");
+            LogError($"Failed to download the league list: {ex.Message}");
         }
+
+        // offline the list is not known, so the saved league cannot be called gone: it is kept
+        var saved = Settings.DataSourceSettings.League.Value;
+        if (!listKnown && !string.IsNullOrWhiteSpace(saved)) leagueList.Add(saved);
 
         leagueList.Add("Standard");
         leagueList.Add("Hardcore");
@@ -275,7 +241,12 @@ public partial class Main : BaseSettingsPlugin<Settings.Settings>
             }
             else
             {
-                if (playerLeague.StartsWith("SSF "))
+                // poe.ninja has no solo self-found leagues: their items are priced by the trade league of the same kind
+                if (playerLeague.StartsWith("HC SSF ", StringComparison.Ordinal))
+                {
+                    playerLeague = "Hardcore " + playerLeague["HC SSF ".Length..];
+                }
+                else if (playerLeague.StartsWith("SSF ", StringComparison.Ordinal))
                 {
                     playerLeague = playerLeague["SSF ".Length..];
                 }

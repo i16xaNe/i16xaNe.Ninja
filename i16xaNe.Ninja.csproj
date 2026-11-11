@@ -12,19 +12,11 @@
     <EmbedAllSources>true</EmbedAllSources>
   </PropertyGroup>
   <ItemGroup>
-    <EmbeddedResource Include="uniqueArtMapping.default.json" LogicalName="uniqueArtMapping.default.json">
-      <CopyToOutputDirectory>Never</CopyToOutputDirectory>
-    </EmbeddedResource>
-    <EmbeddedResource Include="ruNames.default.json" LogicalName="ruNames.default.json">
-      <CopyToOutputDirectory>Never</CopyToOutputDirectory>
-    </EmbeddedResource>
+    <EmbeddedResource Include="uniqueArtMapping.default.json" LogicalName="uniqueArtMapping.default.json" />
+    <EmbeddedResource Include="ruNames.default.json" LogicalName="ruNames.default.json" />
     <!-- every built-in drop sound, written into the sounds folder of the settings on start -->
-    <EmbeddedResource Include="sounds\*.wav" LogicalName="ninjaprice_sound_%(Filename)%(Extension)">
-      <CopyToOutputDirectory>Never</CopyToOutputDirectory>
-    </EmbeddedResource>
-    <EmbeddedResource Include="default.wav" LogicalName="default.wav">
-      <CopyToOutputDirectory>Never</CopyToOutputDirectory>
-    </EmbeddedResource>
+    <EmbeddedResource Include="sounds\*.wav" LogicalName="ninjaprice_sound_%(Filename)%(Extension)" />
+    <EmbeddedResource Include="default.wav" LogicalName="default.wav" />
   </ItemGroup>
   <ItemGroup>
     <Reference Include="ExileCore">
@@ -39,7 +31,6 @@
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="ImGui.NET" Version="1.90.0.1" />
-    <PackageReference Include="morelinq" Version="4.0.0" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
     <PackageReference Include="SharpDX.Mathematics" Version="4.2.0" />
   </ItemGroup>

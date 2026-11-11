@@ -34,10 +34,15 @@ public partial class Main
         // an empty tab is just empty: only the tab ExileApi cannot read is walked, a walk costs thousands of reads
         if (items is { Count: > 0 } || !IsSpecialStashTab(stash.InvType)) return items ?? [];
 
+        // a walk is thousands of reads: its cells are kept for a second, the items in them are still read every refresh
+        var now = Environment.TickCount64;
+        if (_walkedCells.Stash == stash.Address && now - _walkedCells.At < 1000) return _walkedCells.Cells;
+
         // the Blight tab has no hidden parts, its cells may just not report themselves visible
-        var found = FindItemCells(stash, visibleOnly: false);
-        if (found.Count == 0 && stash.InventoryUIElement is { Address: not 0 } ui) found = FindItemCells(ui, visibleOnly: false);
+        var found = FindItemCells(stash);
+        if (found.Count == 0 && stash.InventoryUIElement is { Address: not 0 } ui) found = FindItemCells(ui);
         found = found.Where(LiesInsideStash).ToList();
+        _walkedCells = (stash.Address, now, found);
         if (found.Count > 0 && Settings.DebugSettings.EnableDebugLogging)
         {
             LogMessage($"{stash.InvType}: ExileApi gave no items, {found.Count} found by walking the tab", 5);
@@ -46,8 +51,10 @@ public partial class Main
         return found;
     }
 
-    /// <summary>Elements under <paramref name="root"/> that hold an item, only visible ones when <paramref name="visibleOnly"/>.</summary>
-    private static List<NormalInventoryItem> FindItemCells(Element root, bool visibleOnly)
+    private (long Stash, long At, List<NormalInventoryItem> Cells) _walkedCells;
+
+    /// <summary>Elements under <paramref name="root"/> that hold an item, visible or not.</summary>
+    private static List<NormalInventoryItem> FindItemCells(Element root)
     {
         var result = new List<NormalInventoryItem>();
         var seen = new HashSet<long>();
@@ -70,7 +77,7 @@ public partial class Main
             foreach (var child in children)
             {
                 if (++visited > MaxCellSearchNodes) return;
-                if (child == null || child.Address == 0 || visibleOnly && !child.IsVisible) continue;
+                if (child == null || child.Address == 0) continue;
                 if (TryAsItemCell(child) is { } cell)
                 {
                     if (seen.Add(cell.Address)) result.Add(cell);

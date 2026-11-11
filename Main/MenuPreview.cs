@@ -58,8 +58,6 @@ public partial class Main
 
     #region Drawing
 
-    private static Vector2 PvMeasure(string text, float scale) => ImGui.CalcTextSize(text) * scale;
-
     private static void PvText(ImDrawListPtr drawList, Vector2 position, string text, Color color, float scale) =>
         drawList.AddText(ImGui.GetFont(), ImGui.GetFontSize() * scale, new Vector2(MathF.Round(position.X), MathF.Round(position.Y)), ToU32(color), text);
 
@@ -108,7 +106,7 @@ public partial class Main
         {
             if (i > 0) width += partGap;
             if (marks && segments[i].Divine != null) width += mark + markGap;
-            width += PvMeasure(segments[i].Text, scale).X;
+            width += MenuTheme.Measure(segments[i].Text, scale).X;
         }
 
         return width;
@@ -117,7 +115,7 @@ public partial class Main
     private void PvSegments(ImDrawListPtr drawList, List<PriceSegment> segments, float x, float centerY, float scale, float mark, bool marks,
         float markGap, float partGap, Color color, Color separatorColor, bool skipMarks = false)
     {
-        var textHeight = PvMeasure("0", scale).Y;
+        var textHeight = MenuTheme.Measure("0", scale).Y;
         for (var i = 0; i < segments.Count; i++)
         {
             if (i > 0) x += partGap;
@@ -129,7 +127,7 @@ public partial class Main
             }
 
             PvText(drawList, new Vector2(x, centerY - textHeight / 2f), segment.Text, segment.Divine == null ? separatorColor : color, scale);
-            x += PvMeasure(segment.Text, scale).X;
+            x += MenuTheme.Measure(segment.Text, scale).X;
         }
     }
 
@@ -166,22 +164,11 @@ public partial class Main
     private void DrawAlertPreview(float width)
     {
         var alerts = Settings.DropAlertSettings;
-        var st = Settings.StyleSettings;
         var price = 139 * PreviewDivine;
         var name = ToLocalName("Mageblood");
-        var segments = PriceSegments(price, price, true, letters: false);
-        var tier = GetPriceTier(price);
-        var gold = st.GoldAccentColor.Value;
-        var look = new PvAlertLook(
-            name, segments, tier,
-            tier == 1 ? st.SemiValuableTextColor.Value : TierTextColor(tier),
-            tier switch
-            {
-                4 => gold,
-                3 => Mix(gold, Color.Black, 0.1f),
-                2 => Alpha(st.SemiValuableTextColor, 0.55f),
-                _ => st.PanelBorderColor.Value,
-            });
+        // the colours by value are the real alert's
+        var (tier, tierColor, border, _) = AlertLook(new DropAlert { MaxChaos = price });
+        var look = new PvAlertLook(name, PriceSegments(price, price, true, letters: false), tier, tierColor, border);
 
         // the size setting as it is, shrunk only when the alert would not fit the pane
         var scale = Math.Clamp(alerts.Scale.Value, 0.5f, 3f);
@@ -228,7 +215,7 @@ public partial class Main
         var st = Settings.StyleSettings;
         var scale = 1.12f * s;
         float padX = 12 * s, arrowArea = 16 * s, nameGap = 26 * s, markGap = 5 * s, partGap = 6 * s, arrowGap = 8 * s;
-        var nameSize = PvMeasure(look.Name, scale);
+        var nameSize = MenuTheme.Measure(look.Name, scale);
         var mark = Math.Min(MarkSizeFor(nameSize.Y), nameSize.Y + 6 * s);
         var priceWidth = PvSegmentsWidth(look.Segments, scale, mark, true, markGap, partGap);
         var height = MathF.Round(nameSize.Y + 12 * s);
@@ -257,8 +244,8 @@ public partial class Main
         var st = Settings.StyleSettings;
         float nameScale = s, priceScale = 1.5f * s;
         float padX = 16 * s, padY = 9 * s, arrowArea = 14 * s, arrowGap = 8 * s, lineGap = 3 * s, markGap = 6 * s, partGap = 8 * s;
-        var nameSize = PvMeasure(look.Name, nameScale);
-        var priceHeight = PvMeasure("0", priceScale).Y;
+        var nameSize = MenuTheme.Measure(look.Name, nameScale);
+        var priceHeight = MenuTheme.Measure("0", priceScale).Y;
         var mark = Math.Min(MarkSizeFor(priceHeight), priceHeight + 4 * s);
         var priceWidth = PvSegmentsWidth(look.Segments, priceScale, mark, true, markGap, partGap);
         var width = MathF.Round(Math.Max(300 * s, padX * 2 + Math.Max(arrowArea + arrowGap + nameSize.X, priceWidth)));
@@ -299,7 +286,7 @@ public partial class Main
         var st = Settings.StyleSettings;
         var scale = 0.95f * s;
         float padX = 8 * s, markGap = 4 * s, partGap = 5 * s, nameGap = 9 * s, arrowGap = 6 * s, arrowArea = 12 * s;
-        var nameSize = PvMeasure(look.Name, scale);
+        var nameSize = MenuTheme.Measure(look.Name, scale);
         var mark = Math.Min(MarkSizeFor(nameSize.Y), nameSize.Y + 2 * s);
         var priceWidth = PvSegmentsWidth(look.Segments, scale, mark, true, markGap, partGap);
         var height = MathF.Round(nameSize.Y + 6 * s);
@@ -328,7 +315,7 @@ public partial class Main
         var st = Settings.StyleSettings;
         var scale = 1.15f * s;
         float markGap = 5 * s, partGap = 6 * s, gap = 10 * s, arrowArea = 14 * s, shadowReach = 40 * s;
-        var nameSize = PvMeasure(look.Name, scale);
+        var nameSize = MenuTheme.Measure(look.Name, scale);
         var mark = Math.Min(MarkSizeFor(nameSize.Y), nameSize.Y + 2 * s);
         var priceWidth = PvSegmentsWidth(look.Segments, scale, mark, true, markGap, partGap);
         var width = MathF.Round(arrowArea + gap + nameSize.X + gap + priceWidth);
@@ -484,7 +471,7 @@ public partial class Main
         var baseHeight = Math.Max(1f, nameSize.Y);
         var scale = Math.Clamp(Math.Min(ground.GroundPriceTextScale.Value, (labelHeight - 4f) / baseHeight), 0.5f, 3f);
         const float padX = 7f, markGap = 4f, partGap = 5f;
-        var textHeight = PvMeasure("0", scale).Y;
+        var textHeight = MenuTheme.Measure("0", scale).Y;
         var mark = marks ? Math.Min(MarkSizeFor(textHeight), labelHeight - 4) : 0f;
         var plaqueWidth = priced ? MathF.Round(padX * 2 + PvSegmentsWidth(segments, scale, mark, marks, markGap, partGap)) : 0f;
 

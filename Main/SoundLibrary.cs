@@ -30,11 +30,6 @@ public partial class Main
     internal static readonly string[] BuiltInSounds =
         ["Chime", "Arpeggio", "Bell", "Crystal", "Harp", "Marimba", "Coins", "Fanfare", "Magic", "Pluck", "Gong", "MusicBox"];
 
-    // files the plugin wrote next to the settings before the library existed
-    private static readonly string[] RetiredSoundFiles = ["ninjaprice_drop_valuable_v1.wav", "ninjaprice_drop_jackpot_v1.wav"];
-
-    private static readonly (string Copy, string Original)[] RetiredSoundCopies = [("drop_valuable.wav", "Chime.wav"), ("drop_jackpot.wav", "Arpeggio.wav")];
-
     internal string SoundDirectory => Path.Join(ConfigDirectory, "sounds");
 
     /// <summary>Converted copies of sounds that are not 16 bit WAV. Rebuilt when needed, safe to delete.</summary>
@@ -51,8 +46,65 @@ public partial class Main
 
     internal static bool IsBuiltInSound(string name) => name == ClassicSoundName || BuiltInSounds.Contains(name, StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>Sounds of single uniques by the unique's name: "Mageblood.wav" or "Mageblood.mp3" next to the settings.</summary>
+    private Dictionary<string, string> _soundFiles = new(StringComparer.OrdinalIgnoreCase);
+
+    private long _soundListReloadedAt;
+
+    /// <summary>A reload no one asked for (an empty list, a missing file): at most every few seconds, never every frame.</summary>
+    private void ReloadSoundListSoon()
+    {
+        var now = Environment.TickCount64;
+        if (_soundListReloadedAt != 0 && now - _soundListReloadedAt < 5000) return;
+        _soundListReloadedAt = now;
+        ReloadSoundList();
+    }
+
+    /// <summary>
+    /// Reads the sound folders again: the library and the sounds of single uniques. Never throws; converted copies are
+    /// cleaned up only after both folders were read, so a failed read never removes a copy still in use.
+    /// </summary>
+    private void ReloadSoundList()
+    {
+        var complete = true;
+        try
+        {
+            // the classic sound lies next to the settings, as it always did
+            var defaultPath = Path.Join(ConfigDirectory, DefaultWav);
+            if (!File.Exists(defaultPath))
+            {
+                using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream(DefaultWav);
+                if (stream != null)
+                {
+                    using var file = File.Create(defaultPath);
+                    stream.CopyTo(file);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            LogError($"Unable to write {DefaultWav}: {ex.Message}");
+        }
+
+        var usedCache = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        complete &= ReloadSoundLibrary(usedCache);
+
+        try
+        {
+            _soundFiles = ScanSoundFolder(ConfigDirectory, usedCache, null);
+        }
+        catch (Exception ex)
+        {
+            complete = false;
+            LogError($"Unable to read the sounds of single uniques: {ex.Message}");
+        }
+
+        if (complete) RemoveUnusedSoundCopies(usedCache);
+    }
+
     /// <param name="usedCache">Collects the converted copies still needed, so the others can be removed</param>
-    private void ReloadSoundLibrary(HashSet<string> usedCache)
+    /// <returns>False when the folder could not be read: the library stays as it was</returns>
+    private bool ReloadSoundLibrary(HashSet<string> usedCache)
     {
         try
         {
@@ -70,25 +122,6 @@ public partial class Main
                 stream.CopyTo(file);
             }
 
-            foreach (var retired in RetiredSoundFiles)
-            {
-                var path = Path.Join(ConfigDirectory, retired);
-                if (File.Exists(path)) File.Delete(path);
-            }
-
-            // an early build wrote these copies of Chime and Arpeggio into the sounds folder; removed only while byte for byte the same,
-            // so a player's own file under that name stays
-            foreach (var (copy, original) in RetiredSoundCopies)
-            {
-                var path = Path.Join(SoundDirectory, copy);
-                if (!File.Exists(path)) continue;
-                using var stream = assembly.GetManifestResourceStream(SoundResourcePrefix + original);
-                if (stream == null) continue;
-                using var buffer = new MemoryStream();
-                stream.CopyTo(buffer);
-                if (File.ReadAllBytes(path).AsSpan().SequenceEqual(buffer.ToArray())) File.Delete(path);
-            }
-
             var rejected = new List<string>();
             var paths = ScanSoundFolder(SoundDirectory, usedCache, rejected);
             var builtIn = BuiltInSounds.Where(paths.ContainsKey);
@@ -100,10 +133,12 @@ public partial class Main
             var settings = Settings.SoundNotificationSettings;
             settings.ValuableSound.SetListValues(SoundLibrary);
             settings.ExtraValuableSound.SetListValues(SoundLibrary);
+            return true;
         }
         catch (Exception ex)
         {
             LogError($"Unable to read the sounds folder: {ex.Message}");
+            return false;
         }
     }
 
@@ -164,7 +199,8 @@ public partial class Main
     private string PlayableSoundPath(string source, HashSet<string> usedCache, out string error)
     {
         error = null;
-        if (AudioConverter.IsPlainWav(source)) return source;
+        // a long 16 bit WAV goes through the converter as well: that is where a whole song is cut down to a cue
+        if (AudioConverter.PlainWavSeconds(source) is { } seconds && seconds <= MaxSoundSeconds + 0.5) return source;
 
         // the copy is named after the path and the time the file was written: an edited file gets a new copy (the player may keep
         // the old one by its name), and the clock of the file never matters
@@ -232,12 +268,26 @@ public partial class Main
         });
     }
 
-    /// <summary>Called every frame: reads the folders again once converted sounds are ready.</summary>
+    /// <summary>
+    /// Set from any thread when the sound folders should be read again (a file a drop needs is gone). The reading itself is
+    /// done by the render thread, so two threads never write the same file.
+    /// </summary>
+    private volatile bool _soundReloadWanted;
+
+    /// <summary>Called every frame: reads the folders again once converted sounds are ready or a reload was asked for.</summary>
     private void UpdateSoundConversion()
     {
-        if (!_soundsConverted) return;
-        _soundsConverted = false;
-        ReloadSoundList();
+        if (_soundsConverted)
+        {
+            _soundsConverted = false;
+            _soundReloadWanted = false;
+            ReloadSoundList();
+        }
+        else if (_soundReloadWanted)
+        {
+            _soundReloadWanted = false;
+            ReloadSoundListSoon();
+        }
     }
 
     /// <summary>Removes converted copies whose source is gone or changed.</summary>
@@ -276,8 +326,10 @@ public partial class Main
 
     #endregion
 
+    /// <summary>The file of a sound of the library; null for no name.</summary>
     internal string SoundPath(string name) =>
-        name == ClassicSoundName ? Path.Join(ConfigDirectory, DefaultWav)
+        string.IsNullOrEmpty(name) ? null
+        : name == ClassicSoundName ? Path.Join(ConfigDirectory, DefaultWav)
         : _soundPaths.TryGetValue(name, out var path) ? path
         : Path.Join(SoundDirectory, name + ".wav");
 
@@ -303,15 +355,5 @@ public partial class Main
         {
             LogError($"Unable to play {Path.GetFileName(path)}: {ex.Message}");
         }
-    }
-
-    /// <summary>The old "Classic" sound style becomes the Classic sound for both tiers, once.</summary>
-    private void MigrateSoundStyle()
-    {
-        var settings = Settings.SoundNotificationSettings;
-        if (settings.SoundStyle.Value != i16xaNe.Ninja.Settings.SoundNotificationSettings.StyleClassic) return;
-        settings.ValuableSound.Value = ClassicSoundName;
-        settings.ExtraValuableSound.Value = ClassicSoundName;
-        settings.SoundStyle.Value = i16xaNe.Ninja.Settings.SoundNotificationSettings.StyleChimes;
     }
 }

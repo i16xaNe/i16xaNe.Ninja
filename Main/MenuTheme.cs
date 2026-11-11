@@ -358,7 +358,8 @@ internal static class MenuTheme
             dl.AddCircle(c, 7f, U32(GoldDim), 16, 1f);
             var q = ImGui.CalcTextSize("?") * 0.85f;
             Text2(dl, "?", c - q / 2, 0.85f, GoldDim);
-            if (ImGui.IsMouseHoveringRect(labelPos, new Vector2(c.X + 8, labelPos.Y + labelSize.Y + 2))) Tip(help);
+            // not through a popup or another window lying over the label
+            if (ImGui.IsWindowHovered() && ImGui.IsMouseHoveringRect(labelPos, new Vector2(c.X + 8, labelPos.Y + labelSize.Y + 2))) Tip(help);
         }
 
         ImGui.SetCursorScreenPos(stacked
@@ -377,14 +378,6 @@ internal static class MenuTheme
         dl.AddLine(new Vector2(start.X, start.Y + height), new Vector2(start.X + w, start.Y + height), U32(Separator), 1f);
         ImGui.SetCursorScreenPos(new Vector2(start.X, start.Y + height + 1));
         ImGui.Dummy(new Vector2(w, 1));
-    }
-
-    /// <summary>Segmented row; returns the clicked index or -1.</summary>
-    public static int SegmentedRow(string label, string help, string id, IReadOnlyList<string> items, int selected, bool enabled = true)
-    {
-        var clicked = -1;
-        Row(label, help, new Vector2(SegmentedWidth(items), ControlHeight), () => clicked = Segmented(id, items, selected), enabled);
-        return clicked;
     }
 
     public static void Tip(string text)

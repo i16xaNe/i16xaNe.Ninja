@@ -13,12 +13,10 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
-using System.IO;
 using System.Linq;
 using System.Net;
 using System.Numerics;
 using System.Text.RegularExpressions;
-using static i16xaNe.Ninja.Enums.HaggleTypes.HaggleType;
 using Color = SharpDX.Color;
 using RectangleF = SharpDX.RectangleF;
 
@@ -26,21 +24,20 @@ namespace i16xaNe.Ninja;
 
 public partial class Main
 {
-    public Stopwatch StashUpdateTimer = Stopwatch.StartNew();
-    public Stopwatch InventoryUpdateTimer = Stopwatch.StartNew();
-    public double StashTabValue { get; set; }
-    public double InventoryTabValue { get; set; }
-    public List<NormalInventoryItem> ItemList { get; set; } = new List<NormalInventoryItem>();
-    public List<CustomItem> FormattedItemList { get; set; } = new List<CustomItem>();
+    private readonly Stopwatch _stashUpdateTimer = Stopwatch.StartNew();
+    private readonly Stopwatch _inventoryUpdateTimer = Stopwatch.StartNew();
+    private double StashTabValue;
+    private double InventoryTabValue;
+    private List<CustomItem> FormattedItemList = [];
+    private List<CustomItem> FormattedInventoryItemList = [];
+    private List<CustomItem> ItemsToDrawList = [];
+    private List<CustomItem> InventoryItemsToDrawList = [];
+    private StashElement StashPanel;
+    private InventoryElement InventoryPanel;
+    private Element HagglePanel;
 
-    public List<NormalInventoryItem> InventoryItemList { get; set; } = new List<NormalInventoryItem>();
-    public List<CustomItem> FormattedInventoryItemList { get; set; } = new List<CustomItem>();
-
-    public List<CustomItem> ItemsToDrawList { get; set; } = new List<CustomItem>();
-    public List<CustomItem> InventoryItemsToDrawList { get; set; } = new List<CustomItem>();
-    public StashElement StashPanel { get; set; }
-    public InventoryElement InventoryPanel { get; set; }
-    public Element HagglePanel { get; set; }
+    /// <summary>The type of the open stash tab, read once a frame; null while the stash is closed.</summary>
+    private InventoryType? _stashTabType;
 
     private CustomItem HoveredItem;
     private RectangleF? HoveredItemTooltipRect;
@@ -53,7 +50,7 @@ public partial class Main
     public Main()
     {
         _slowGroundItems = new TimeCache<List<ItemOnGround>>(GetItemsOnGroundSlow, 500);
-        _groundItems = new FrameCache<List<ItemOnGround>>(CacheUtils.RememberLastValue(GetItemsOnGround, new List<ItemOnGround>()));
+        _groundItems = new FrameCache<List<ItemOnGround>>(GetItemsOnGround);
         _disenchantCache = new TimeCache<List<VillageUniqueDisenchantValue>>(() => GameController.Files.VillageUniqueDisenchantValues.EntriesList, 1000);
     }
 
@@ -63,87 +60,105 @@ public partial class Main
         baseValue * DustBaseMultiplier * (Math.Clamp(HoveredItem.ItemLevel, 65, 84) - 64) * (1 + HoveredItem.Quality / 50f)
         * (1 + 0.5f * HoveredItem.CorruptionImplicitCount);
 
+    #region Ground items
+
     private CollectiveApiData _groundPricedWith;
 
-    private List<ItemOnGround> GetItemsOnGround(List<ItemOnGround> previousValue)
+    /// <summary>The priced item of every ground label seen lately, by (label, item entity): a label is read and priced once.</summary>
+    private readonly Dictionary<(long Label, long Entity), CustomItem> _groundItemCache = new();
+    private long _groundCachePrunedAt;
+
+    /// <summary>The labels on the ground with their priced items. Runs once a frame.</summary>
+    private List<ItemOnGround> GetItemsOnGround()
     {
-        // items already priced are kept from the last pass, until new prices arrive: then every label is priced again
+        var now = Environment.TickCount64;
+        // new prices: every label is priced again
         if (!ReferenceEquals(_groundPricedWith, CollectedData))
         {
             _groundPricedWith = CollectedData;
-            previousValue = [];
+            _groundItemCache.Clear();
         }
 
-        var prevDict = previousValue
-            .Where(x => x.Type == GroundItemProcessingType.WorldItem)
-            .DistinctBy(x => (x.Item.Element?.Address, x.Item.Entity?.Address))
-            .ToDictionary(x => (x.Item.Element?.Address, x.Item.Entity?.Address));
-        var labelsOnGround = GameController.IngameState.IngameUi.ItemsOnGroundLabelElement.VisibleGroundItemLabels;
         var result = new List<ItemOnGround>();
-        foreach (var description in labelsOnGround)
+        foreach (var description in GameController.IngameState.IngameUi.ItemsOnGroundLabelElement.VisibleGroundItemLabels)
         {
-            if (description.Entity.TryGetComponent<WorldItem>(out var worldItem) &&
-                worldItem.ItemEntity is { IsValid: true } groundItemEntity)
+            if (description?.Entity is not { } labelEntity ||
+                !labelEntity.TryGetComponent<WorldItem>(out var worldItem) ||
+                worldItem.ItemEntity is not { IsValid: true } groundItemEntity)
             {
-                var customItem = prevDict.GetValueOrDefault((description.Label?.Address, groundItemEntity.Address))?.Item;
-                if (customItem == null)
-                {
-                    customItem = new CustomItem(groundItemEntity, description.Label);
-                    GetValue(customItem);
-                }
+                continue;
+            }
 
-                result.Add(new ItemOnGround(customItem, GroundItemProcessingType.WorldItem, description.ClientRect, description.Entity));
+            var key = (description.Label?.Address ?? 0, groundItemEntity.Address);
+            if (!_groundItemCache.TryGetValue(key, out var customItem))
+            {
+                customItem = new CustomItem(groundItemEntity, description.Label);
+                GetValue(customItem);
+                // an item whose read failed is tried again next frame instead of staying unpriced for as long as its label lives
+                if (!customItem.ReadFailed) _groundItemCache[key] = customItem;
+            }
+
+            customItem.SeenAt = now;
+            result.Add(new ItemOnGround(customItem, GroundItemProcessingType.WorldItem, description.ClientRect, labelEntity));
+        }
+
+        // labels that are gone leave the cache after a few seconds
+        if (now - _groundCachePrunedAt > 3000)
+        {
+            _groundCachePrunedAt = now;
+            foreach (var stale in _groundItemCache.Where(x => now - x.Value.SeenAt > 3000).Select(x => x.Key).ToList())
+            {
+                _groundItemCache.Remove(stale);
             }
         }
+
         result.AddRange(_slowGroundItems.Value);
         // played sounds are kept for the whole area (keyed by the ground entity, see OnDropSeen),
         // so a drop that leaves the screen and comes back does not sound again
         return result;
     }
 
+    /// <summary>Heist reward displays: read twice a second, and only while their prices are wanted.</summary>
     private List<ItemOnGround> GetItemsOnGroundSlow()
     {
-        var labelsOnGround = GameController.IngameState.IngameUi.ItemsOnGroundLabelsVisible;
         var result = new List<ItemOnGround>();
-        foreach (var labelOnGround in labelsOnGround)
+        if (!Settings.GroundItemSettings.PriceHeistRewards || CollectedData == null) return result;
+
+        foreach (var labelOnGround in GameController.IngameState.IngameUi.ItemsOnGroundLabelsVisible)
         {
-            var item = labelOnGround.ItemOnGround;
-            if (item != null &&
+            if (labelOnGround?.ItemOnGround is { } item &&
+                labelOnGround.Label is { Address: not 0 } label &&
                 item.TryGetComponent<HeistRewardDisplay>(out var heistReward) &&
                 heistReward.RewardItem is { IsValid: true } heistItemEntity)
             {
-                result.Add(new ItemOnGround(new CustomItem(heistItemEntity, labelOnGround.Label), GroundItemProcessingType.HeistReward, null, null));
+                var customItem = new CustomItem(heistItemEntity, label);
+                GetValue(customItem);
+                result.Add(new ItemOnGround(customItem, GroundItemProcessingType.HeistReward, null, null));
             }
         }
-
-        GetValue(result.Select(x => x.Item));
 
         return result;
     }
 
-    // TODO: Get hovered items && items from inventory - Getting hovered item  will become useful later on
+    #endregion
 
     public override void Render()
     {
-        #region Reset All Data
-
-        StashTabValue = 0;
-        InventoryTabValue = 0;
         HoveredItem = null;
+        HoveredItemTooltipRect = null;
         if (_inspectedItem != null)
         {
             GameController.InspectObject(_inspectedItem, "i16xaNe.Ninja hovered item");
         }
 
-        StashPanel = (GameController.Game.IngameState.IngameUi.StashElement, GameController.Game.IngameState.IngameUi.GuildStashElement) switch
+        var ui = GameController.Game.IngameState.IngameUi;
+        StashPanel = (ui.StashElement, ui.GuildStashElement) switch
         {
             ({ IsVisible: false }, { IsVisible: true, IsValid: true } gs) => gs,
             var (s, _) => s
         };
-        InventoryPanel = GameController.Game.IngameState.IngameUi.InventoryPanel;
-        HagglePanel = GameController.Game.IngameState.IngameUi.HaggleWindow;
-
-        #endregion
+        InventoryPanel = ui.InventoryPanel;
+        HagglePanel = ui.HaggleWindow;
 
         if (CollectedData == null)
         {
@@ -151,111 +166,105 @@ public partial class Main
             return;
         }
 
-        // only update if the time between last update is more than AutoReloadTimer interval
-        if (Settings.DataSourceSettings.AutoReload && Settings.DataSourceSettings.LastUpdateTime.AddMinutes(Settings.DataSourceSettings.ReloadPeriod.Value) < DateTime.Now)
+        // fresh prices once the reload period has passed since the last load, whoever started it
+        if (Settings.DataSourceSettings.AutoReload &&
+            Environment.TickCount64 - _lastReloadStartedAt > Settings.DataSourceSettings.ReloadPeriod.Value * 60_000L)
         {
             StartDataReload(Settings.DataSourceSettings.EffectiveLeague, true);
-            Settings.DataSourceSettings.LastUpdateTime = DateTime.Now;
         }
 
-        if (Settings.DebugSettings.EnableDebugLogging) LogMessage($"{GetCurrentMethod()}.Loop() is Alive", 5, Color.LawnGreen);
+        // reading the game can fail at any moment (a window half built, a tab being switched):
+        // the rest of the overlay is still drawn with what is known
+        Guarded("stash items", GatherStashItems);
+        Guarded("inventory items", GatherInventoryItems);
+        Guarded("hovered item", GetHoveredItem);
+        DrawGraphics();
+    }
 
-        if (Settings.DebugSettings.EnableDebugLogging)
-            LogMessage($"{GetCurrentMethod()}: Selected League: {Settings.DataSourceSettings.EffectiveLeague}", 5, Color.White);
+    /// <summary>True once per item update period: reading every item from the game is done that often, not every frame.</summary>
+    private bool ItemRefreshDue(Stopwatch timer)
+    {
+        if (timer.ElapsedMilliseconds <= Settings.DataSourceSettings.ItemUpdatePeriodMs) return false;
+        timer.Restart();
+        return true;
+    }
 
-        var tabType = StashPanel.VisibleStash?.InvType;
+    /// <summary>The items of the open stash tab, or of the open league or vendor window, priced; and what of them is on screen.</summary>
+    private void GatherStashItems()
+    {
+        StashTabValue = 0;
+        ItemsToDrawList = [];
+        var tabType = _stashTabType = StashPanel is { IsVisible: true } ? StashPanel.VisibleStash?.InvType : null;
 
-        // Everything is updated, lets check if we should draw
-        if (ShouldUpdateValues())
+        // the item list feeds the tab total, the price strips and the league window totals, any one keeps it alive
+        if (ItemRefreshDue(_stashUpdateTimer) &&
+            (Settings.StashValueSettings.Show || Settings.PriceOverlaySettings.Show || Settings.LeagueSpecificSettings.ShowWindowTotals))
         {
-            // Format stash items
-            ItemList = StashPanel.IsVisible && tabType != null ? GetVisibleStashItems() : [];
-            if (ItemList.Count == 0)
-            {
-                if (Settings.LeagueSpecificSettings.ShowMercenaryInventoryPrices &&
-                    GameController.Game.IngameState.IngameUi.MercenaryEncounterWindow is { IsVisible: true, } mercenaryEncounterWindow)
-                {
-                    ItemList = mercenaryEncounterWindow.Inventories.SelectMany(x => x.VisibleInventoryItems).ToList();
-                }
-                if (Settings.LeagueSpecificSettings.ShowRitualWindowPrices &&
-                    GameController.Game.IngameState.IngameUi.RitualWindow is { IsVisible: true, Items: { Count: > 0 } ritualItems })
-                {
-                    ItemList = ritualItems;
-                }
-                if (Settings.LeagueSpecificSettings.ShowTrappedStashPrices &&
-                    GameController.Game.IngameState.IngameUi.TrappedStashWindow is { IsVisible: true, Items: { Count: > 0 } trappedStashItems })
-                {
-                    ItemList = trappedStashItems;
-                }
-                else if (Settings.LeagueSpecificSettings.ShowVillageRewardWindowPrices &&
-                         GameController.Game.IngameState.IngameUi.VillageRewardWindow is { IsVisible: true, TabContainer.VisibleStash.VisibleInventoryItems: { Count: > 0 } villageItems })
-                {
-                    ItemList = villageItems.ToList();
-                }
-                else if (Settings.LeagueSpecificSettings.ShowPurchaseWindowPrices &&
-                         GameController.Game.IngameState.IngameUi.PurchaseWindow?.TabContainer?.VisibleStash is { IsVisible: true, VisibleInventoryItems: { Count: > 0 } purchaseWindowItems })
-                {
-                    ItemList = purchaseWindowItems.ToList();
-                }
-                else if (Settings.LeagueSpecificSettings.ShowPurchaseWindowPrices &&
-                         GameController.Game.IngameState.IngameUi.PurchaseWindowHideout?.TabContainer?.VisibleStash is { IsVisible: true, VisibleInventoryItems: { Count: > 0 } hideoutPurchaseWindowItems })
-                {
-                    ItemList = hideoutPurchaseWindowItems.ToList();
-                }
-            }
-
-            FormattedItemList = FormatItems(ItemList);
-
-            if (Settings.DebugSettings.EnableDebugLogging)
-                LogMessage($"{GetCurrentMethod()}.Render() Looping if (ShouldUpdateValues())", 5,
-                    Color.LawnGreen);
-
+            var cells = tabType != null ? GetVisibleStashItems() : [];
+            if (cells.Count == 0) cells = LeagueWindowItems();
+            FormattedItemList = FormatItems(cells);
             GetValue(FormattedItemList);
         }
 
-        // Gather all information needed before rendering as we only want to iterate through the list once
-        ItemsToDrawList = [];
+        var specialTab = IsSpecialStashTab(tabType);
         foreach (var item in FormattedItemList)
         {
-            if (item == null || item.Element.Address == 0) continue; // Item is fucked, skip
+            if (item?.Element == null || item.Element.Address == 0) continue;
             // Disregard non visible items as that usually means they aren't part of what we want to look at.
             // Cells of some special tabs (Blight) do not report themselves visible: there the cell lying inside the open stash counts.
-            if (!item.Element.IsVisible && item.ItemType != ItemTypes.None && !(IsSpecialStashTab(tabType) && LiesInsideStash(item.Element)))
+            if (!item.Element.IsVisible && item.ItemType != ItemTypes.None && !(specialTab && LiesInsideStash(item.Element)))
                 continue;
 
             StashTabValue += item.PriceData.MinChaosValue;
             ItemsToDrawList.Add(item);
         }
-        if (InventoryPanel.IsVisible)
+    }
+
+    /// <summary>The item cells of the open league or vendor window; the same window the summary panel is drawn for.</summary>
+    private List<NormalInventoryItem> LeagueWindowItems()
+    {
+        if (GetOpenLeagueWindow() is not var (_, _, key)) return [];
+
+        var ui = GameController.Game.IngameState.IngameUi;
+        IEnumerable<NormalInventoryItem> cells = key switch
         {
-            if (ShouldUpdateValuesInventory())
-            {
-                // Format Inventory Items
-                InventoryItemList = GetInventoryItems();
-                FormattedInventoryItemList = FormatItems(InventoryItemList);
+            "trapped" => ui.TrappedStashWindow.Items,
+            "ritual" => ui.RitualWindow.Items,
+            "kingsmarch" => ui.VillageRewardWindow.TabContainer?.VisibleStash?.VisibleInventoryItems,
+            "mercenary" => ui.MercenaryEncounterWindow.Inventories?.Where(x => x?.VisibleInventoryItems != null).SelectMany(x => x.VisibleInventoryItems),
+            "vendor" => ui.PurchaseWindow.TabContainer?.VisibleStash is { IsVisible: true } stash ? stash.VisibleInventoryItems : null,
+            _ => null,
+        };
+        return cells?.ToList() ?? [];
+    }
 
-                if (Settings.DebugSettings.EnableDebugLogging)
-                    LogMessage($"{GetCurrentMethod()}.Render() Looping if (ShouldUpdateValuesInventory())", 5,
-                        Color.LawnGreen);
-
-                GetValue(FormattedInventoryItemList);
-            }
-
-            // Gather all information needed before rendering as we only want to iterate through the list once
-            InventoryItemsToDrawList = new List<CustomItem>();
-            foreach (var item in FormattedInventoryItemList)
-            {
-                if (item == null || item.Element.Address == 0) continue; // Item is fucked, skip
-                if (!item.Element.IsVisible && item.ItemType != ItemTypes.None)
-                    continue; // Disregard non visible items as that usually means they aren't part of what we want to look at
-
-                InventoryTabValue += item.PriceData.MinChaosValue;
-                InventoryItemsToDrawList.Add(item);
-            }
+    private void GatherInventoryItems()
+    {
+        InventoryTabValue = 0;
+        InventoryItemsToDrawList = [];
+        if (InventoryPanel is not { IsVisible: true }) return;
+        if (!Settings.InventoryValueSettings.Show)
+        {
+            FormattedInventoryItemList = [];
+            return;
         }
 
-        GetHoveredItem(); // Get information for the hovered item
-        DrawGraphics();
+        if (ItemRefreshDue(_inventoryUpdateTimer))
+        {
+            var cells = InventoryPanel[InventoryIndex.PlayerInventory]?.VisibleInventoryItems;
+            FormattedInventoryItemList = cells == null ? [] : FormatItems(cells);
+            GetValue(FormattedInventoryItemList);
+        }
+
+        foreach (var item in FormattedInventoryItemList)
+        {
+            if (item?.Element == null || item.Element.Address == 0) continue;
+            if (!item.Element.IsVisible && item.ItemType != ItemTypes.None)
+                continue; // Disregard non visible items as that usually means they aren't part of what we want to look at
+
+            InventoryTabValue += item.PriceData.MinChaosValue;
+            InventoryItemsToDrawList.Add(item);
+        }
     }
 
     private readonly Dictionary<string, long> _lastErrorLogged = new();
@@ -303,10 +312,10 @@ public partial class Main
     private void DrawStashAndLeagueWindows()
     {
         StashPriceOverlayLayout layout;
-        if (StashPanel.IsVisible)
+        if (StashPanel is { IsVisible: true })
         {
             VisibleStashValue();
-            layout = Settings.StashValueSettings.GetPriceOverlayLayout(StashPanel.VisibleStash?.InvType);
+            layout = Settings.StashValueSettings.GetPriceOverlayLayout(_stashTabType);
             if (!layout.Enabled) return;
         }
         else if (GetOpenLeagueWindow() is var (window, title, key))
@@ -340,22 +349,35 @@ public partial class Main
     private readonly Dictionary<string, (long At, List<CustomItem> Items)> _windowItemCache = new();
 
     /// <summary>
-    /// The priced items of a window that is drawn every frame (trade, Expedition). Reading an item from the game and pricing it
-    /// is not cheap, so a window is read again only as often as the stash: every item update period.
+    /// The priced items of a window that is drawn every frame (trade, Expedition, reward choices). Reading an item from the game
+    /// and pricing it is not cheap, so a window is read again only as often as the stash: every item update period.
     /// </summary>
-    private List<CustomItem> CachedPricedItems(string key, Func<IEnumerable<NormalInventoryItem>> read, bool basePrices = false)
+    private List<CustomItem> CachedItems(string key, Func<List<CustomItem>> build)
     {
         var now = Environment.TickCount64;
         if (_windowItemCache.TryGetValue(key, out var hit) && now - hit.At < Settings.DataSourceSettings.ItemUpdatePeriodMs.Value) return hit.Items;
-        var items = FormatItems(read() ?? []);
-        foreach (var item in items)
-        {
-            if (basePrices) GetValueHaggle(item);
-            else GetValue(item);
-        }
-
+        var items = build() ?? [];
         _windowItemCache[key] = (now, items);
         return items;
+    }
+
+    private List<CustomItem> CachedPricedItems(string key, Func<IEnumerable<NormalInventoryItem>> read, bool basePrices = false) =>
+        CachedItems(key, () =>
+        {
+            var items = FormatItems(read() ?? []);
+            foreach (var item in items)
+            {
+                if (basePrices) GetValueHaggle(item);
+                else GetValue(item);
+            }
+
+            return items;
+        });
+
+    private CustomItem Priced(CustomItem item)
+    {
+        GetValue(item);
+        return item;
     }
 
     private readonly Dictionary<string, (double Price, bool DivineOrb)> _typePriceCache = new();
@@ -382,7 +404,7 @@ public partial class Main
     /// </summary>
     private void DrawInventoryItemPrices()
     {
-        if (!Settings.InventoryValueSettings.Show || !Settings.InventoryValueSettings.ShowItemPrices || !StripsAllowed || !InventoryPanel.IsVisible) return;
+        if (!Settings.InventoryValueSettings.Show || !Settings.InventoryValueSettings.ShowItemPrices || !StripsAllowed || InventoryPanel is not { IsVisible: true }) return;
 
         foreach (var customItem in InventoryItemsToDrawList)
         {
@@ -597,7 +619,8 @@ public partial class Main
                     + $"\nDetailsId: {HoveredItem.PriceData.DetailsId}");
         }
 
-        if (Settings.LeagueSpecificSettings.ShowArtifactChaosPrices)
+        // artifact costs exist only at an Expedition vendor: no other tooltip is searched for one
+        if (Settings.LeagueSpecificSettings.ShowArtifactChaosPrices && HagglePanel is { IsVisible: true })
         {
             if (TryGetArtifactPrice(HoveredItem, out var amount, out var artifactName))
             {
@@ -703,34 +726,21 @@ public partial class Main
 
     private void VisibleStashValue()
     {
-        try
-        {
-            if (!Settings.StashValueSettings.Show ||
-                !StashPanel.IsVisible ||
-                !Settings.StashValueSettings.IgnoreChatPanel && GameController.Game.IngameState.IngameUi.ChatTitlePanel.IsVisible) return;
-            {
-                var pos = new Vector2(Settings.StashValueSettings.PositionX.Value, Settings.StashValueSettings.PositionY.Value);
-                var count = Settings.StashValueSettings.TopValuedItemCount.Value;
-                // grouping and sorting the whole tab is redone only when the item list or the count changes, not every frame
-                var key = (FormattedItemList, ItemsToDrawList.Count, count);
-                if (!_stashTopKey.Equals(key))
-                {
-                    _stashTopKey = key;
-                    _stashTop = GetTopValueItems(ItemsToDrawList).Take(count).ToList();
-                }
+        if (!Settings.StashValueSettings.Show ||
+            StashPanel is not { IsVisible: true } ||
+            !Settings.StashValueSettings.IgnoreChatPanel && GameController.Game.IngameState.IngameUi.ChatTitlePanel.IsVisible) return;
 
-                DrawValuePanel(pos, _labels.TabValue, StashTabValue, _stashTop, Settings.StashValueSettings.EnableBackground);
-            }
-        }
-        catch (Exception e)
+        var pos = new Vector2(Settings.StashValueSettings.PositionX.Value, Settings.StashValueSettings.PositionY.Value);
+        var count = Settings.StashValueSettings.TopValuedItemCount.Value;
+        // grouping and sorting the whole tab is redone only when the item list or the count changes, not every frame
+        var key = (FormattedItemList, ItemsToDrawList.Count, count);
+        if (!_stashTopKey.Equals(key))
         {
-            // ignored
-            if (Settings.DebugSettings.EnableDebugLogging)
-            {
-                LogMessage("Error in: VisibleStashValue, restart PoEHUD.", 5, Color.Red);
-                LogMessage(e.ToString(), 5, Color.Orange);
-            }
+            _stashTopKey = key;
+            _stashTop = GetTopValueItems(ItemsToDrawList).Take(count).ToList();
         }
+
+        DrawValuePanel(pos, _labels.TabValue, StashTabValue, _stashTop, Settings.StashValueSettings.EnableBackground);
     }
 
     private static IEnumerable<CustomItem> GetTopValueItems(List<CustomItem> items)
@@ -755,40 +765,28 @@ public partial class Main
 
     private void VisibleInventoryValue()
     {
-        try
-        {
-            var inventory = GameController.Game.IngameState.IngameUi.InventoryPanel;
-            if (!Settings.InventoryValueSettings.Show.Value || !inventory.IsVisible) return;
-            {
-                // fixed position: PositionX/Y is the top left corner, as before
-                var anchor = new Vector2(Settings.InventoryValueSettings.PositionX.Value, Settings.InventoryValueSettings.PositionY.Value);
-                var docked = false;
-                if (Settings.InventoryValueSettings.DockTotalToInventory)
-                {
-                    var playerInventory = inventory[InventoryIndex.PlayerInventory];
-                    var gridRect = playerInventory?.InventoryUIElement?.GetClientRectCache ?? playerInventory?.GetClientRectCache ?? default;
-                    if (gridRect is { Width: > 0, Height: > 0 })
-                    {
-                        // right aligned, just above the grid
-                        anchor = new Vector2(gridRect.Right, gridRect.Top - PlaqueHeight - 4);
-                        docked = true;
-                    }
-                }
+        if (!Settings.InventoryValueSettings.Show.Value || InventoryPanel is not { IsVisible: true }) return;
 
-                DrawTotalPlaque(anchor, docked, InventoryTabValue);
+        // fixed position: PositionX/Y is the top left corner, as before
+        var anchor = new Vector2(Settings.InventoryValueSettings.PositionX.Value, Settings.InventoryValueSettings.PositionY.Value);
+        var docked = false;
+        if (Settings.InventoryValueSettings.DockTotalToInventory)
+        {
+            var playerInventory = InventoryPanel[InventoryIndex.PlayerInventory];
+            var gridRect = playerInventory?.InventoryUIElement?.GetClientRectCache ?? playerInventory?.GetClientRectCache ?? default;
+            if (gridRect is { Width: > 0, Height: > 0 })
+            {
+                // right aligned, just above the grid
+                anchor = new Vector2(gridRect.Right, gridRect.Top - PlaqueHeight - 4);
+                docked = true;
             }
         }
-        catch (Exception e)
-        {
-            // ignored
-            if (Settings.DebugSettings.EnableDebugLogging)
-            {
 
-                LogMessage("Error in: VisibleInventoryValue, restart PoEHUD.", 5, Color.Red);
-                LogMessage(e.ToString(), 5, Color.Orange);
-            }
-        }
+        DrawTotalPlaque(anchor, docked, InventoryTabValue);
     }
+
+    /// <summary>The strip of a reward choice: above the item, outside its cell.</summary>
+    private static readonly StashPriceOverlayLayout AboveItemLayout = new();
 
     private void PriceBoxOverItem(CustomItem item, RectangleF? containerBox, StashPriceOverlayLayout layout = null)
     {
@@ -797,7 +795,7 @@ public partial class Main
         if (Settings.PriceOverlaySettings.ShowAboveMinValueOnly && Settings.PriceOverlaySettings.MinValueForDisplay >= itemValue) return;
         if (item.Element == null) return;
 
-        layout ??= new StashPriceOverlayLayout();
+        layout ??= AboveItemLayout;
 
         var box = item.Element.GetClientRect();
         var h = StripHeight;
@@ -844,7 +842,7 @@ public partial class Main
 
     private void ProcessExpeditionWindow()
     {
-        if (!HagglePanel.IsVisible)
+        if (HagglePanel is not { IsVisible: true })
         {
             // the cells are reused for the next vendor's stock
             _artifactCostCache.Clear();
@@ -853,30 +851,20 @@ public partial class Main
 
         if (!Settings.LeagueSpecificSettings.ShowExpeditionVendorOverlay) return;
 
-        // Return Haggle Window Type
-        var haggleText = HagglePanel.GetChildFromIndices(6, 2, 0)?.Text;
-
-        var haggleType = haggleText switch
-        {
-            "Exchange" => Exchange,
-            "Gamble" => Gamble,
-            "Deal" => Deal,
-            "Haggle" => Haggle,
-            _ => None
-        };
+        // the kind of vendor is read from the title of the window (English clients only)
+        var vendor = HagglePanel.GetChildFromIndices(6, 2, 0)?.Text;
 
         IEnumerable<NormalInventoryItem> ReadItems() =>
             HagglePanel.GetChildFromIndices(8, 1, 0, 0)?.GetChildrenAs<NormalInventoryItem>().Skip(1).ToList();
 
-        if (haggleType == Gamble)
+        if (vendor == "Gamble")
         {
             foreach (var customItem in CachedPricedItems("expedition:gamble", ReadItems, basePrices: true))
             {
                 PriceBoxOverItemHaggle(customItem);
             }
         }
-
-        if (haggleType == Haggle)
+        else if (vendor == "Haggle")
         {
             var tooltipRect = HoveredItemTooltipRect ?? default;
             foreach (var customItem in CachedPricedItems("expedition:haggle", ReadItems))
@@ -908,26 +896,32 @@ public partial class Main
     {
         if (!Settings.TradeWindowSettings.Show) return;
 
-        var (yourItems, theirItems, element) =
-            (GameController.IngameState.IngameUi.TradeWindow,
-             GameController.IngameState.IngameUi.SellWindow,
-             GameController.IngameState.IngameUi.SellWindowHideout)
-                switch
-                {
-                    ({ IsVisible: true } trade, _, _) => (trade.YourOffer, trade.OtherOffer, trade.SellDialog),
-                    (_, { IsVisible: true } sell, _) => (sell.YourOfferItems, sell.OtherOfferItems, sell.SellDialog),
-                    (_, _, { IsVisible: true } sellHideout) => (sellHideout.YourOfferItems, sellHideout.OtherOfferItems, sellHideout.SellDialog),
-                    (_, _, _) => (null, null, null),
-                };
-        if (yourItems == null || theirItems == null || element == null || yourItems.Count + theirItems.Count == 0)
+        // trading with a player, or selling to a vendor; the offers are read only when the cached ones are due
+        var ui = GameController.IngameState.IngameUi;
+        Element dialog;
+        Func<IEnumerable<NormalInventoryItem>> yours, theirs;
+        if (ui.TradeWindow is { IsVisible: true } trade)
+        {
+            (dialog, yours, theirs) = (trade.SellDialog, () => trade.YourOffer, () => trade.OtherOffer);
+        }
+        else if (ui.SellWindow is { IsVisible: true } sell)
+        {
+            (dialog, yours, theirs) = (sell.SellDialog, () => sell.YourOfferItems, () => sell.OtherOfferItems);
+        }
+        else
         {
             return;
         }
 
-        var yourTradeWindowValue = CachedPricedItems("trade:yours", () => yourItems).Sum(x => x.PriceData.MinChaosValue);
-        var theirTradeWindowValue = CachedPricedItems("trade:theirs", () => theirItems).Sum(x => x.PriceData.MinChaosValue);
+        if (dialog == null) return;
+        var yourItems = CachedPricedItems("trade:yours", yours);
+        var theirItems = CachedPricedItems("trade:theirs", theirs);
+        if (yourItems.Count + theirItems.Count == 0) return;
+
+        var yourTradeWindowValue = yourItems.Sum(x => x.PriceData.MinChaosValue);
+        var theirTradeWindowValue = theirItems.Sum(x => x.PriceData.MinChaosValue);
         // to the right of the trade dialog, vertically centred on it
-        var dialogRect = element.GetClientRectCache;
+        var dialogRect = dialog.GetClientRectCache;
         var anchor = new Vector2(dialogRect.Right, dialogRect.Center.Y)
                      + new Vector2(Settings.TradeWindowSettings.OffsetX, Settings.TradeWindowSettings.OffsetY);
         DrawTradePanel(anchor, theirTradeWindowValue, yourTradeWindowValue);
@@ -938,18 +932,13 @@ public partial class Main
         if ((!Settings.PriceOverlaySettings.DoNotDrawWhileAnItemIsHovered || HoveredItem == null) &&
             GameController.IngameState.IngameUi.LabyrinthDivineFontPanel is { IsVisible: true, GemElements: { Count: > 0 } options })
         {
-            foreach (var x in options.Where(x => x.IsVisible))
+            var rewards = CachedItems("divine font", () => options
+                .Where(x => x is { IsVisible: true, ChildCount: > 0 } && x[0]?.Entity != null)
+                .Select(x => Priced(new CustomItem(x[0].Entity, x)))
+                .ToList());
+            foreach (var reward in rewards)
             {
-                try
-                {
-                    var customItem = new CustomItem(x[0].Entity, x);
-                    GetValue(customItem);
-                    PriceBoxOverItem(customItem, null);
-                }
-                catch (Exception ex)
-                {
-                    LogError(ex.ToString());
-                }
+                PriceBoxOverItem(reward, null);
             }
         }
     }
@@ -1095,7 +1084,7 @@ public partial class Main
                         {
                             var query = $$$"""{"query":{"status":{"option":"online"},"term":"{{{item.Name}}}","stats":[{"type":"and","filters":[]}]},"sort":{"price":"asc"}}""";
                             Process.Start(new ProcessStartInfo(
-                                $"https://www.pathofexile.com/trade/search/{Settings.DataSourceSettings.EffectiveLeague}?q={WebUtility.UrlEncode(query)}")
+                                $"https://www.pathofexile.com/trade/search/{Uri.EscapeDataString(Settings.DataSourceSettings.EffectiveLeague ?? "")}?q={WebUtility.UrlEncode(query)}")
                             {
                                 UseShellExecute = true
                             });
@@ -1139,37 +1128,54 @@ public partial class Main
             })
             return;
 
-        foreach (var offer in rewardElements)
+        // the offers are parsed and priced a few times a second, not every frame
+        var offers = CachedItems("sanctum", () =>
         {
-            if (offer == null || offer.ChildCount < 2) continue;
-            var offerText = offer.GetChildAtIndex(1)?.Text;
-            if (offerText == null) continue;
-            var match = SanctumOfferParse.Match(offerText);
-            if (!match.Success)
+            var priced = new List<CustomItem>();
+            foreach (var offer in rewardElements)
             {
-                continue;
+                if (offer == null || offer.ChildCount < 2) continue;
+                var offerText = offer.GetChildAtIndex(1)?.Text;
+                if (offerText == null) continue;
+                var match = SanctumOfferParse.Match(offerText);
+                if (!match.Success || !int.TryParse(match.Groups["currencysize"].ValueSpan.Trim(), out var stackSize)) continue;
+                var icon = offer.GetChildFromIndices(0, 0);
+                if (icon == null) continue;
+
+                priced.Add(Priced(new CustomItem
+                {
+                    CurrencyInfo = { StackSize = stackSize },
+                    BaseName = SingularCurrencyName(match.Groups["currencyname"].Value.Trim()),
+                    ItemType = ItemTypes.Currency,
+                    Element = icon,
+                }));
             }
 
-            var currencyName = match.Groups["currencyname"].Value.Trim().Replace("Orbs", "Orb").TrimEnd('s');
-            var stackSizeText = match.Groups["currencysize"].ValueSpan.Trim();
-            if (!int.TryParse(stackSizeText, out var stackSize))
-                continue;
-            var icon = offer.GetChildFromIndices(0, 0);
-            if (icon == null) continue;
-            var data = new CustomItem
-            {
-                CurrencyInfo = new CustomItem.CurrencyData
-                {
-                    IsShard = false,
-                    StackSize = stackSize
-                },
-                BaseName = currencyName,
-                ItemType = ItemTypes.Currency,
-                Element = icon,
-            };
-            GetValue(data);
-            PriceBoxOverItem(data, null);
+            return priced;
+        });
+
+        foreach (var offer in offers)
+        {
+            PriceBoxOverItem(offer, null);
         }
+    }
+
+    /// <summary>
+    /// The item name of a currency written in the plural ("Divine Orbs", "Orbs of Alteration"). The plural is undone only as
+    /// far as it gives a name poe.ninja knows, so a name that ends in "s" by itself ("Orb of Horizons") stays whole.
+    /// </summary>
+    private string SingularCurrencyName(string plural)
+    {
+        var known = CollectedData?.Currency.LinesByName;
+        bool Known(string name) => name.StartsWith("Chaos ", StringComparison.Ordinal) || known?.ContainsKey(name) == true;
+
+        var orbs = plural.Replace("Orbs", "Orb");
+        foreach (var candidate in new[] { plural, orbs, plural.TrimEnd('s'), orbs.TrimEnd('s') })
+        {
+            if (Known(candidate)) return candidate;
+        }
+
+        return orbs.TrimEnd('s');
     }
 
     private void ProcessAncestorFightRewards()
@@ -1178,18 +1184,13 @@ public partial class Main
             GameController.IngameState.IngameUi.AncestorFightSelectionWindow is { IsVisible: true, Options: { Count: > 0 } options } window)
         {
             var containerBounds = window.TableContainer.GetClientRectCache;
-            foreach (var x in options)
+            var rewards = CachedItems("ancestor", () => options
+                .Where(x => x?.Reward != null && x.RewardElement != null)
+                .Select(x => Priced(new CustomItem(x.Reward, x.RewardElement)))
+                .ToList());
+            foreach (var reward in rewards)
             {
-                try
-                {
-                    var customItem = new CustomItem(x.Reward, x.RewardElement);
-                    GetValue(customItem);
-                    PriceBoxOverItem(customItem, containerBounds);
-                }
-                catch (Exception ex)
-                {
-                    LogError(ex.ToString());
-                }
+                PriceBoxOverItem(reward, containerBounds);
             }
         }
     }
@@ -1239,6 +1240,7 @@ public partial class Main
         foreach (var entry in groundItems)
         {
             var (item, processingType, clientRect, worldEntity) = entry;
+            if (clientRect == null && item.Element == null) continue;
             var box = clientRect ?? item.Element.GetClientRect();
             switch (processingType)
             {
@@ -1307,7 +1309,7 @@ public partial class Main
                                     // shown in the language of the game client
                                     var shownNames = item.UniqueNameCandidates.Select(ToLocalName).ToList();
                                     var (bestText, bestRatio) = Enumerable.Range(1, shownNames.Count).Select(perOneLine =>
-                                            string.Join('\n', MoreLinq.Extensions.BatchExtension.Batch(shownNames, perOneLine)
+                                            string.Join('\n', shownNames.Chunk(perOneLine)
                                                 .Select(onLine => string.Join(" / ", onLine))))
                                         .Select(text => (text, ratio: GetRatio(text)))
                                         .MaxBy(x => x.ratio);
@@ -1345,12 +1347,18 @@ public partial class Main
     private const string HaggleCostCaption = "Cost:";
     private const string StackCostCaption = "Cost Per Unit:";
 
-    /// <summary>Artifact costs read from item tooltips, by the address of the item's cell. Cleared when the vendor window closes.</summary>
-    private readonly Dictionary<long, (double Amount, string Name)> _artifactCostCache = new();
+    /// <summary>
+    /// Artifact costs read from item tooltips, by the item's cell and the item in it (a reroll puts a new item into the same
+    /// cell). A cost that was not found is kept too, for a moment, so a grid of items without one is not searched every frame.
+    /// Cleared when the vendor window closes.
+    /// </summary>
+    private readonly Dictionary<(long Cell, long Item), (double Amount, string Name, long At)> _artifactCostCache = new();
+
+    private const int ArtifactCostRetryMs = 500;
 
     /// <summary>
     /// The artifact cost of an item at an Expedition vendor: "Cost:" on a Tujen item, "Cost Per Unit:" on an artifact stack at Dannig.
-    /// Finding it walks the tooltip, so a found cost is kept for the cell.
+    /// Finding it walks the tooltip, so the answer is kept.
     /// </summary>
     private bool TryGetArtifactPrice(CustomItem item, out double amount, out string artifactName)
     {
@@ -1359,11 +1367,24 @@ public partial class Main
         if (item?.Element == null)
             return false;
 
-        if (_artifactCostCache.TryGetValue(item.Element.Address, out var known))
+        var key = (item.Element.Address, item.Entity?.Address ?? 0);
+        var now = Environment.TickCount64;
+        if (_artifactCostCache.TryGetValue(key, out var known) && (known.Name != null || now - known.At < ArtifactCostRetryMs))
         {
-            (amount, artifactName) = known;
-            return true;
+            (amount, artifactName, _) = known;
+            return artifactName != null;
         }
+
+        if (_artifactCostCache.Count > 500) _artifactCostCache.Clear();
+        var found = ReadArtifactPrice(item, out amount, out artifactName);
+        _artifactCostCache[key] = found ? (amount, artifactName, now) : (0, null, now);
+        return found;
+    }
+
+    private static bool ReadArtifactPrice(CustomItem item, out double amount, out string artifactName)
+    {
+        amount = 0;
+        artifactName = null;
 
         Element FindCostCaption(Element element, int maxDepth)
         {
@@ -1388,16 +1409,18 @@ public partial class Main
         var costElement = FindCostCaption(item.Element.AsObject<HoverItemIcon>()?.Tooltip, 15);
         if (costElement?.Parent == null ||
             costElement.Parent.ChildCount < 2 ||
-            costElement.Parent.GetChildAtIndex(1).ChildCount < 3)
+            costElement.Parent.GetChildAtIndex(1) is not { ChildCount: >= 3 })
             return false;
         var amountText = costElement.Parent.GetChildFromIndices(1, 0)?.Text?.Trim();
         var name = costElement.Parent.GetChildFromIndices(1, 2)?.Text?.Trim();
         if (string.IsNullOrEmpty(amountText) || string.IsNullOrEmpty(name))
             return false;
 
-        if (costElement.Text.Trim() == HaggleCostCaption) // Tujen haggling: "1.234x", the dot groups thousands
+        if (costElement.Text.Trim() == HaggleCostCaption)
         {
-            if (!int.TryParse(amountText.TrimEnd('x').Replace(".", null), NumberStyles.Integer, CultureInfo.InvariantCulture, out var amountInt))
+            // Tujen haggling: a whole number such as "1.234x" or "1,234x"; whatever groups the thousands is dropped
+            var digits = new string(amountText.Where(char.IsAsciiDigit).ToArray());
+            if (!int.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out var amountInt))
                 return false;
             amount = amountInt;
         }
@@ -1410,11 +1433,15 @@ public partial class Main
 
         if (amount <= 0) return false;
         artifactName = name;
-        if (_artifactCostCache.Count > 500) _artifactCostCache.Clear();
-        _artifactCostCache[item.Element.Address] = (amount, name);
         return true;
     }
 }
 
 /// <param name="WorldEntity">The entity lying on the ground (not the item inside it): it disappears when the item is picked up</param>
 internal record ItemOnGround(CustomItem Item, GroundItemProcessingType Type, RectangleF? ClientRect, ExileCore.PoEMemory.MemoryObjects.Entity WorldEntity);
+
+internal enum GroundItemProcessingType
+{
+    WorldItem,
+    HeistReward,
+}

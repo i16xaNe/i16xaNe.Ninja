@@ -1,59 +1,64 @@
 # i16xaNe.Ninja
-ExileAPI Plugin for instant price data comparison.
+
+An ExileApi plugin that prices items with [poe.ninja](https://poe.ninja) data and shows the prices in the game: on items,
+on the ground, in league windows and as drop alerts.
 
 A reworked build of the Get-Chaos-Value (Ninja Price) plugin:
 https://www.ownedcore.com/forums/mmo/path-of-exile/poe-bots-programs/635847-poehud-plugin-ninja-pricer.html
 
-What does it do?
-This plugin download poe.ninja API as a local structured data file onto your PC.
-The plugin can then use this data to compare with the data from ExileAPI and your client to give the user instant price check on item such as:
-- Currency
-- Divination Card
-- Essence
-- Fragment
-- Incubator
-- Oil
-- Prophecy
-- Resonator
-- Fossil
-- Scarab
-- Vial
-- Delirium Orb
-- Map
-- Unique
+## Install
 
-The plugin can also show the overall worth of a stash tab or inventory.
+Put this folder into `Plugins/Source` of ExileApi as `i16xaNe.Ninja` and restart ExileApi; it compiles the plugin itself.
+The settings live under `config/i16xaNe.Ninja` and `config/global/i16xaNe.Ninja_settings.json`.
 
-## Price display
+## What it shows
 
-Prices in the stash, the inventory, league/vendor windows and on the ground are drawn in one style that follows the look of the game UI:
-- a strip at the edge of the item cell with a currency mark (disc = chaos, diamond = divine); the text goes from parchment to gold as the value grows, extra valuable items get a plate and a golden frame
-- a tooltip-like panel with the stash tab total and its most valuable items
-- a one-line total above the inventory grid and under the item grid of ritual/vendor windows
-- a plaque docked to the right of a ground label, a range when an unidentified unique can be one of several items
-- the hovered item tooltip and the trade window summary (theirs, yours, profit or loss) use the same panel look
-- league and vendor windows (Ritual, Kingsmarch, Mercenary, trapped stash, vendors) get one summary panel beside the window: its name, the worth of the offered items in chaos and divines, the three most valuable
-- Ultimatum: from the first beaten wave on, a panel beside the window shows what is earned, the next wave and final round rewards and what you hold if you beat the next wave
+- **Items**: a price strip on every item in the stash, the inventory and in league and vendor windows. The text goes
+  from parchment to gold as the value grows; extra valuable items get a plate and a golden frame.
+- **Panels**: the worth of the open stash tab with its most valuable items, the inventory total, the trade window
+  (theirs, yours, profit or loss), league and vendor windows (Ritual, Kingsmarch, Mercenary, trapped stash, vendors)
+  and Ultimatum (earned so far, the next wave, the final round). Every panel can be dragged by the dots in its corner.
+- **Hovered item**: a tooltip with the price in chaos and divines, the price of one item of a stack, the seven day change;
+  for an Inscribed Ultimatum what it takes and what it gives.
+- **Ground**: a price plaque next to a ground label (a range when an unidentified unique can be one of several items),
+  the names an unidentified unique may be, a pulsing glow around the most valuable drop.
+- **Drop alerts**: a banner at the top of the screen with an arrow towards the item; it stays until the item is picked
+  up. Four styles, any size.
+- **Drop sounds**: one sound for a valuable drop and one for an extra valuable drop, from twelve built-in sounds, the
+  old `default.wav`, or your own. A unique can have a sound of its own (`Mageblood.mp3` next to the settings).
 
-All panels share one component (`Main/Panels.cs`) and show the Chaos Orb / Divine Orb icons instead of letters.
+Unique variants that poe.ninja prices apart (Mageblood by flasks, Voices by passives) are picked by the item's mods.
 
-## Drops
+## Settings
 
-- the most valuable item on the ground gets a pulsing golden glow and a marker
-- a valuable drop shows a banner at the top centre of the screen with an arrow towards it; it stays until the item is picked up (it dims when you walk out of range, and is cleared on area change or by a hotkey)
-- drop sounds: one sound for a valuable drop and one for an extra valuable drop, picked from twelve built-in sounds (`sounds/`, synthesized for the plugin: Chime, Arpeggio, Bell, Crystal, Harp, Marimba, Coins, Fanfare, Magic, Pluck, Gong, Music box), the old `default.wav` ("Classic"), or your own: any .wav put into the `sounds` folder of the plugin settings appears in the lists
+The menu has sections on the left, the main settings of a section as rows with the rest behind "All settings of the
+section", and a live preview on the right. Its colours come from the ExileApi theme or the built-in dark gold
+(Look > Menu colours). The language (RU / EN) is at the bottom of the sidebar; Russian needs the Cyrillic glyph range
+in the ExileApi font settings.
 
-A price in divines ends with `D`, a price in chaos with `C`. The mark can be switched to a symbol (diamond / disc) or to both.
+Where the ground prices, the glow, the alerts and the sound start is picked from presets (everything, 30+, 50+, 500+
+chaos) or typed as a value of your own.
 
-The settings menu is split into tabs and is available in English and Russian (General > Language). Russian needs the Cyrillic glyph range in the ExileApi font settings.
+## Sounds
 
-To install, put the `i16xaNe.Ninja` folder into `Plugins/Source` of ExileApi. When updating from the old `Ninja Price` folder, delete that folder first. The settings start fresh under `config/i16xaNe.Ninja`; the old `config/Ninja_Price.Main` folder and `config/global/Ninja_Price.Main_settings.json` are no longer used and can be deleted.
+Put sound files into the `sounds` folder of the plugin settings (Sound > All settings > Open the sounds folder) and
+press Reload. Any common format works: WAV, MP3, OGG, Opus, FLAC, M4A / AAC, WMA and others Windows can play. Files
+that are not 16 bit WAV are converted once, with Windows Media Foundation, into `sounds_converted`; a file longer than
+15 seconds is cut with a fade.
 
 ## Russian game client
 
-poe.ninja only has English item names, and its API does not translate them. Names read from a Russian client are therefore translated to English first, with a dictionary built from the public trade data lists of pathofexile.com (`/api/trade/data/static` and `/api/trade/data/items`, English and Russian). A copy of the dictionary ships with the plugin (`ruNames.default.json`); General > Update the dictionary downloads a fresh one into the plugin's config folder, which is worth doing after a new league adds items.
+poe.ninja only has English item names. Names read from a Russian client are translated to English with a dictionary
+built from the public trade data lists of pathofexile.com. A copy ships with the plugin (`ruNames.default.json`);
+League > All settings > Update the dictionary downloads a fresh one, which is worth doing after a new league adds items.
 
-Not covered: cluster jewel passives, Forbidden jewel passives, Foulborn modifiers, Sanctum rewards and Expedition vendor windows, which are matched by English text.
+Not covered: cluster jewel passives, Forbidden jewel passives, Foulborn modifiers, Sanctum rewards and Expedition
+vendor windows, which are matched by English text.
 
-Item that aren't available on poe.ninja show 0c as price.
-Item that have multiple variant (ex: Vessel of Vinktar) show a range between the lowest and highest cost. The plugin can't differentiate between them.
+## Notes
+
+- Items poe.ninja does not list have no price.
+- Prices are saved in a `NinjaData` folder inside the plugin's own folder under `Plugins/Temp` and reloaded on a timer
+  (League > Reload automatically).
+- Other plugins can ask for a price through the plugin bridge: `NinjaPrice.GetValue` (an item entity) and
+  `NinjaPrice.GetBaseItemTypeValue` (a base item type), both in chaos.

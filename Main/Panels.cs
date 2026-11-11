@@ -68,8 +68,8 @@ public partial class Main
         public static PanelRow Line() => new(PanelRowKind.Rule);
         public static PanelRow Heading(string text) => new(PanelRowKind.Heading, text);
 
-        public static PanelRow Price(string caption, double chaos, PriceMode mode = PriceMode.Auto, Color? color = null, bool big = false, bool signed = false) =>
-            new(PanelRowKind.Price, caption, chaos, mode, color, big, signed);
+        public static PanelRow Price(string caption, double chaos, PriceMode mode = PriceMode.Auto, Color? color = null, bool big = false) =>
+            new(PanelRowKind.Price, caption, chaos, mode, color, big);
 
         /// <summary>A caption with the value in chaos and in divines, in two aligned columns.</summary>
         public static PanelRow Both(string caption, double chaos, Color? color = null, bool big = false, bool signed = false) =>
@@ -224,6 +224,7 @@ public partial class Main
         // while dragged, the screen edge stops the panel and the kept distance is what is really used, so dragging back
         // works at once. Otherwise the saved place is left alone: a panel pushed in by the edge for a moment (a taller
         // tooltip, a smaller window) returns to where the player put it
+        if (_draggingPanel != null && !ImGui.IsMouseDown(ImGuiMouseButton.Left)) _draggingPanel = null;
         if (offset != null && _draggingPanel == moveId)
         {
             offset.X = x - baseX;
@@ -282,7 +283,7 @@ public partial class Main
                     break;
                 case PanelRowKind.Price when first[i] is { } cell:
                     DrawCaption(texts[i], top, h, st.NormalTextColor);
-                    DrawCell(right, top, h, cell, row.Color ?? DefaultValueColor(row.Mode, cell.Divine, row.Value), row.Big);
+                    DrawCell(right, top, h, cell, row.Color ?? DefaultValueColor(row.Mode, row.Value), row.Big);
                     break;
                 case PanelRowKind.Dual:
                     DrawCaption(texts[i], top, h, st.NormalTextColor);
@@ -311,13 +312,13 @@ public partial class Main
         return outer;
     }
 
+    /// <summary>The panel whose grip is held right now; forgotten as soon as the mouse button is up, drawn or not.</summary>
+    private string _draggingPanel;
+
     /// <summary>
     /// The drag handle in the top right corner of a panel: six dots. It is a tiny ImGui window, so the mouse is taken
     /// only over these few pixels and the game gets every other click. Drag to move, double click to put the panel back.
     /// </summary>
-    /// <summary>The panel whose grip is held right now.</summary>
-    private string _draggingPanel;
-
     private void DrawPanelGrip(string moveId, RectangleF grip)
     {
         var st = Settings.StyleSettings;
@@ -339,8 +340,13 @@ public partial class Main
             dragging = ImGui.IsItemActive();
             if (dragging) _draggingPanel = moveId;
             else if (_draggingPanel == moveId) _draggingPanel = null;
-            if (dragging)
+            if (hovered && ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left))
             {
+                st.PanelOffsets.Remove(moveId);
+            }
+            else if (dragging && ImGui.IsMouseDragging(ImGuiMouseButton.Left, 2f))
+            {
+                // a real drag only: the hand shaking during a double click must not move the panel a pixel away again
                 var delta = ImGui.GetIO().MouseDelta;
                 if (delta != Vector2.Zero)
                 {
@@ -349,8 +355,6 @@ public partial class Main
                     offset.Y += delta.Y;
                 }
             }
-
-            if (hovered && ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left)) st.PanelOffsets.Remove(moveId);
             if (hovered || dragging)
             {
                 ImGui.SetMouseCursor(ImGuiMouseCursor.ResizeAll);
@@ -376,7 +380,7 @@ public partial class Main
         }
     }
 
-    private Color DefaultValueColor(PriceMode mode, bool divine, double chaos)
+    private Color DefaultValueColor(PriceMode mode, double chaos)
     {
         var st = Settings.StyleSettings;
         return mode switch
@@ -458,32 +462,33 @@ public partial class Main
     /// <summary>The league or vendor window whose items are priced, and its name. Null when none is open.</summary>
     private (Element Window, string Title, string Key)? GetOpenLeagueWindow()
     {
+        // asked every frame while the stash is closed: plain checks, nothing allocated
         var ui = GameController.IngameState.IngameUi;
         var league = Settings.LeagueSpecificSettings;
-        var candidates = new (bool Enabled, Func<Element> Window, string Title, string Key)[]
-        {
-            (league.ShowTrappedStashPrices, () => ui.TrappedStashWindow, _labels.TrappedStash, "trapped"),
-            (league.ShowRitualWindowPrices, () => ui.RitualWindow, _labels.Ritual, "ritual"),
-            (league.ShowVillageRewardWindowPrices, () => ui.VillageRewardWindow, _labels.Kingsmarch, "kingsmarch"),
-            (league.ShowMercenaryInventoryPrices, () => ui.MercenaryEncounterWindow, _labels.Mercenary, "mercenary"),
-            (league.ShowPurchaseWindowPrices, () => ui.PurchaseWindow, _labels.Vendor, "vendor"),
-        };
-        foreach (var (enabled, window, title, key) in candidates)
-        {
-            if (!enabled) continue;
-            if (window() is { IsVisible: true } element) return (element, title, key);
-        }
-
+        if (league.ShowTrappedStashPrices && ui.TrappedStashWindow is { IsVisible: true } trapped) return (trapped, _labels.TrappedStash, "trapped");
+        if (league.ShowRitualWindowPrices && ui.RitualWindow is { IsVisible: true } ritual) return (ritual, _labels.Ritual, "ritual");
+        if (league.ShowVillageRewardWindowPrices && ui.VillageRewardWindow is { IsVisible: true } village) return (village, _labels.Kingsmarch, "kingsmarch");
+        if (league.ShowMercenaryInventoryPrices && ui.MercenaryEncounterWindow is { IsVisible: true } mercenary) return (mercenary, _labels.Mercenary, "mercenary");
+        if (league.ShowPurchaseWindowPrices && ui.PurchaseWindow is { IsVisible: true } vendor) return (vendor, _labels.Vendor, "vendor");
         return null;
     }
+
+    private (List<CustomItem> Source, int Count, List<CustomItem> Priced, double Total, List<CustomItem> Top) _leaguePanel;
 
     /// <summary>The summary panel of a league or vendor window: its name, what the offered items are worth, the most valuable of them.</summary>
     private void DrawLeagueWindowPanel(Element window, string title, string key, List<CustomItem> items)
     {
         if (!Settings.LeagueSpecificSettings.ShowWindowTotals) return;
 
-        var priced = items.Where(x => x.ItemType != ItemTypes.None && x.Element != null).ToList();
-        var total = priced.Sum(x => x.PriceData.MinChaosValue);
+        // the items are read anew every refresh (a new FormattedItemList); until then, and while as many of them are on
+        // screen, the sums and the top are kept
+        if (!ReferenceEquals(_leaguePanel.Source, FormattedItemList) || _leaguePanel.Count != items.Count)
+        {
+            var fresh = items.Where(x => x.ItemType != ItemTypes.None && x.Element != null).ToList();
+            _leaguePanel = (FormattedItemList, items.Count, fresh, fresh.Sum(x => x.PriceData.MinChaosValue), GetTopValueItems(fresh).Take(3).ToList());
+        }
+
+        var (_, _, priced, total, top) = _leaguePanel;
         if (total <= 0) return;
 
         var windowRect = window?.GetClientRectCache ?? default;
@@ -504,7 +509,7 @@ public partial class Main
             PanelRow.Line(),
             PanelRow.Both(_labels.OnOfferCaption, total, big: true),
         };
-        AddTopItems(rows, GetTopValueItems(priced).Take(3).ToList());
+        AddTopItems(rows, top);
         DrawPanel(default, PanelPlacement.Beside, rows, besideRect: windowRect, hideIfOverlaps: HoveredItemTooltipRect, moveId: $"league:{key}");
     }
 
@@ -657,7 +662,8 @@ public partial class Main
         var earnedOnScreen = ItemsOf("earned", () => panel.EarnedRewardsInventory, visibleOnly: true);
         var nextItems = GetValue(FormatItems(ItemsOf("next", () => panel.NextRewardInventory)));
         var lastItems = GetValue(FormatItems(ItemsOf("last", () => panel.LastRewardInventory)));
-        var shown = earnedOnScreen.Count > 0 ? GetValue(FormatItems(earnedOnScreen)) : nextItems.Concat(lastItems).ToList();
+        var earnedShown = earnedOnScreen.Count > 0 ? GetValue(FormatItems(earnedOnScreen)) : null;
+        var shown = earnedShown ?? nextItems.Concat(lastItems).ToList();
         state.Shown = shown.Where(x => x.PriceData.MinChaosValue > 0).ToList();
 
         List<CustomItem> earned = null;
@@ -674,9 +680,7 @@ public partial class Main
         }
 
         // otherwise what the earned rewards window showed the last time it was open
-        earned ??= earnedOnScreen.Count > 0
-            ? GetValue(FormatItems(earnedOnScreen))
-            : GetValue(FormatItems(ItemsOf("earned", () => panel.EarnedRewardsInventory)));
+        earned ??= earnedShown ?? GetValue(FormatItems(ItemsOf("earned", () => panel.EarnedRewardsInventory)));
 
         state.Earned = earned.Sum(x => x.PriceData.MinChaosValue);
         state.EarnedTop = GetTopValueItems(earned).Take(3).ToList();

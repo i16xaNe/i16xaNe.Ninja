@@ -23,37 +23,50 @@ internal static class AudioConverter
     /// A WAV the sound player reads as it is: RIFF/WAVE with 16 bit integer PCM. Other WAV kinds (24 bit, float, ADPCM)
     /// go through the converter.
     /// </summary>
-    public static bool IsPlainWav(string path)
+    public static bool IsPlainWav(string path) => PlainWavSeconds(path) != null;
+
+    /// <summary>How long a plain WAV (see <see cref="IsPlainWav"/>) plays, in seconds; null when the file is not one.</summary>
+    public static double? PlainWavSeconds(string path)
     {
         try
         {
             using var stream = File.OpenRead(path);
             Span<byte> header = stackalloc byte[12];
-            if (stream.Read(header) < 12 || !header[..4].SequenceEqual("RIFF"u8) || !header[8..12].SequenceEqual("WAVE"u8)) return false;
+            if (stream.Read(header) < 12 || !header[..4].SequenceEqual("RIFF"u8) || !header[8..12].SequenceEqual("WAVE"u8)) return null;
 
+            uint bytesPerSecond = 0;
             Span<byte> chunk = stackalloc byte[8];
+            Span<byte> format = stackalloc byte[16];
             while (stream.Read(chunk) == 8)
             {
                 var size = BinaryPrimitives.ReadUInt32LittleEndian(chunk[4..]);
-                if (!chunk[..4].SequenceEqual("fmt "u8))
+                if (chunk[..4].SequenceEqual("fmt "u8))
+                {
+                    if (size < 16 || stream.Read(format) < 16) return null;
+                    var tag = BinaryPrimitives.ReadUInt16LittleEndian(format);
+                    var bits = BinaryPrimitives.ReadUInt16LittleEndian(format[14..]);
+                    // 1 is PCM; 0xFFFE (extensible) is checked no further, the converter takes it to be safe
+                    if (tag != 1 || bits != 16) return null;
+                    bytesPerSecond = BinaryPrimitives.ReadUInt32LittleEndian(format[8..]);
+                    if (bytesPerSecond == 0) return null;
+                    stream.Seek(size - 16 + (size & 1), SeekOrigin.Current);
+                }
+                else if (chunk[..4].SequenceEqual("data"u8))
+                {
+                    // the format comes before the data in every valid file
+                    return bytesPerSecond == 0 ? null : Math.Min(size, stream.Length - stream.Position) / (double)bytesPerSecond;
+                }
+                else
                 {
                     stream.Seek(size + (size & 1), SeekOrigin.Current);
-                    continue;
                 }
-
-                Span<byte> format = stackalloc byte[16];
-                if (size < 16 || stream.Read(format) < 16) return false;
-                var tag = BinaryPrimitives.ReadUInt16LittleEndian(format);
-                var bits = BinaryPrimitives.ReadUInt16LittleEndian(format[14..]);
-                // 1 is PCM; 0xFFFE (extensible) is checked no further, the converter takes it to be safe
-                return tag == 1 && bits == 16;
             }
 
-            return false;
+            return null;
         }
         catch
         {
-            return false;
+            return null;
         }
     }
 
@@ -86,7 +99,10 @@ internal static class AudioConverter
             Check(reader.GetCurrentMediaType(FirstAudioStream, out actual), "decode it");
             Check(actual.GetUINT32(ref MtNumChannels, out var channels), "read the channels");
             Check(actual.GetUINT32(ref MtSamplesPerSecond, out var rate), "read the sample rate");
+            Check(actual.GetUINT32(ref MtBitsPerSample, out var bits), "read the sample size");
             if (channels == 0 || rate == 0) throw new InvalidDataException("the file has no sound");
+            // the header written below says 16 bit: a decoder that gave something else would end up as noise
+            if (bits != 16) throw new InvalidDataException($"the decoder gave {bits} bit sound instead of 16 bit");
 
             var frame = (int)channels * 2;
             var limit = (long)(Math.Max(0.5, maxSeconds) * rate) * frame;
@@ -235,8 +251,8 @@ internal static class AudioConverter
     [ComImport, Guid("70ae66f2-c809-4e4f-8915-bdcb406b7993"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     private interface IMFSourceReader
     {
-        [PreserveSig] int GetStreamSelection(int stream, out bool selected);
-        [PreserveSig] int SetStreamSelection(int stream, bool selected);
+        [PreserveSig] int GetStreamSelection(int stream, [MarshalAs(UnmanagedType.Bool)] out bool selected);
+        [PreserveSig] int SetStreamSelection(int stream, [MarshalAs(UnmanagedType.Bool)] bool selected);
         [PreserveSig] int GetNativeMediaType(int stream, int index, out IMFMediaType mediaType);
         [PreserveSig] int GetCurrentMediaType(int stream, out IMFMediaType mediaType);
         [PreserveSig] int SetCurrentMediaType(int stream, IntPtr reserved, IMFMediaType mediaType);
