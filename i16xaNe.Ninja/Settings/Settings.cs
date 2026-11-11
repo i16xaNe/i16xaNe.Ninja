@@ -428,6 +428,9 @@ public class StyleSettings
     public ColorNode PanelBackgroundColor { get; set; } = new(new Color(8, 7, 5, 242));
     public ColorNode PanelBorderColor { get; set; } = new(new Color(91, 71, 40));
 
+    /// <summary>Settings menu colours: from the ExileApi theme (true) or the built-in dark-and-gold look.</summary>
+    public ToggleNode MenuFromTheme { get; set; } = new(true);
+
     /// <summary>How far each panel was dragged from its own place, by panel id.</summary>
     [IgnoreMenu]
     public Dictionary<string, PanelOffset> PanelOffsets { get; set; } = [];

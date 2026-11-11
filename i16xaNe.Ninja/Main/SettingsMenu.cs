@@ -14,33 +14,23 @@ using Color = SharpDX.Color;
 namespace i16xaNe.Ninja;
 
 /// <summary>
-/// The settings menu: sections on the left, the few settings that matter on top of each section with everything else
-/// folded under "All settings of this section", and a live preview on the right. Every caption in English and Russian.
+/// The settings menu, in the look of i16xaNe.UltimatumHelper: a sidebar with the sections and the language at the bottom,
+/// the settings of a section as rows (label left, control right) with the rest behind "All settings of the section",
+/// and a live preview on the right. Colours from the ExileApi theme or the built-in dark gold (<see cref="MenuTheme"/>).
 /// </summary>
 public partial class Main
 {
     private const float MenuItemWidth = 230f;
-    private const float NavWidth = 184f;
+    private const float SidebarWidth = 230f;
     private const float PreviewWidth = 340f;
-    private const float RowLabelWidth = 236f;
     private static readonly string[] VerticalLabelsEn = ["Top", "Bottom"];
     private static readonly string[] VerticalLabelsRu = ["Сверху", "Снизу"];
     private static readonly string[] EdgeLabelsEn = ["Outside the cell", "Inside the cell"];
     private static readonly string[] EdgeLabelsRu = ["Снаружи ячейки", "Внутри ячейки"];
 
-    // the colours of the menu itself, from the look of the overlay
-    private static readonly Color MenuTitleColor = new(230, 201, 131);
-    private static readonly Color MenuMutedColor = new(143, 128, 98);
-    private static readonly Color MenuFaintColor = new(111, 101, 82);
-    private static readonly Color MenuRuleColor = new(46, 39, 28);
-    private static readonly Color MenuChipColor = new(15, 13, 10);
-    private static readonly Color MenuChipBorderColor = new(58, 46, 27);
-    private static readonly Color MenuChipSelectedColor = new(42, 30, 12);
-    private static readonly Color MenuNavColor = new(11, 10, 8);
-    private static readonly Color MenuPreviewColor = new(18, 19, 16);
-
     private bool _menuRussian;
     private int _menuPage;
+    private bool _menuShowAll;
 
     private sealed record MenuPage(string Id, string English, string Russian, string HintEnglish, string HintRussian, Action Simple, Action Details);
 
@@ -69,8 +59,8 @@ public partial class Main
             "Суммы и сводки рядом с окнами. Панель двигается за точки в углу, двойной щелчок по ним - вернуть на место.",
             DrawPanelsPage, DrawPanelsDetails),
         new("look", "Look", "Вид",
-            "Language, colours and finishing touches.",
-            "Язык, цвета и мелочи оформления.",
+            "Colours of the menu and of the overlay, finishing touches.",
+            "Цвета меню и оверлея, мелочи оформления.",
             DrawLookPage, DrawLookDetails),
         new("league", "League", "Лига",
             "Where the prices come from and when they are reloaded.",
@@ -89,34 +79,67 @@ public partial class Main
         _menuPage = Math.Clamp(_menuPage, 0, pages.Length - 1);
 
         var available = ImGui.GetContentRegionAvail();
-        var height = MathF.Max(available.Y - 2, 520);
-        var spacing = ImGui.GetStyle().ItemSpacing.X;
+        var width = MathF.Max(640f, available.X);
+        var height = MathF.Max(640f, available.Y - 4);
+        var origin = ImGui.GetCursorScreenPos();
         // a narrow window puts the preview under the settings instead of next to them
-        var wide = available.X >= NavWidth + 470 + PreviewWidth + spacing * 2;
-        var pageWidth = wide ? available.X - NavWidth - PreviewWidth - spacing * 2 : available.X - NavWidth - spacing;
+        var showPreview = width >= SidebarWidth + 400 + PreviewWidth;
+        var pageWidth = width - SidebarWidth - (showPreview ? PreviewWidth : 0);
 
-        MenuChild("##ninjaNav", new Vector2(NavWidth, height), MenuNavColor, DrawMenuNav);
-        ImGui.SameLine();
-        MenuChild("##ninjaPage", new Vector2(pageWidth, height), null, () =>
+        MenuTheme.PushTheme(Settings.StyleSettings.MenuFromTheme.Value);
+        try
         {
-            DrawMenuPage(pages[_menuPage]);
-            if (wide) return;
-            ImGui.Spacing();
-            ImGui.Separator();
-            DrawMenuPreview();
-        });
+            var dl = ImGui.GetWindowDrawList();
+            dl.AddRectFilled(origin, origin + new Vector2(width, height), MenuTheme.U32(MenuTheme.Bg));
+            dl.AddRectFilled(origin, origin + new Vector2(SidebarWidth, height), MenuTheme.U32(MenuTheme.SidebarBg));
+            if (showPreview)
+                dl.AddRectFilled(origin + new Vector2(width - PreviewWidth, 0), origin + new Vector2(width, height), MenuTheme.U32(MenuTheme.PreviewBg));
+            dl.AddLine(origin + new Vector2(SidebarWidth, 0), origin + new Vector2(SidebarWidth, height), MenuTheme.U32(MenuTheme.Frame));
+            if (showPreview)
+                dl.AddLine(origin + new Vector2(width - PreviewWidth, 0), origin + new Vector2(width - PreviewWidth, height), MenuTheme.U32(MenuTheme.Frame));
+            dl.AddRect(origin, origin + new Vector2(width, height), MenuTheme.U32(MenuTheme.Frame), 0, ImDrawFlags.None, 1.5f);
 
-        if (!wide) return;
-        ImGui.SameLine();
-        MenuChild("##ninjaPreview", new Vector2(PreviewWidth, height), MenuPreviewColor, DrawMenuPreview);
+            ImGui.SetCursorScreenPos(origin);
+            MenuChild("##ninjaSidebar", new Vector2(SidebarWidth, height), ImGuiChildFlags.None,
+                ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse | ImGuiWindowFlags.NoBackground, () => DrawMenuNav(height));
+
+            ImGui.SetCursorScreenPos(origin + new Vector2(SidebarWidth, 0));
+            ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(30, 26));
+            try
+            {
+                MenuChild("##ninjaPage", new Vector2(pageWidth, height), ImGuiChildFlags.AlwaysUseWindowPadding, ImGuiWindowFlags.NoBackground, () =>
+                {
+                    DrawMenuPage(pages[_menuPage]);
+                    if (showPreview) return;
+                    ImGui.Dummy(new Vector2(1, 24));
+                    DrawMenuPreview();
+                });
+
+                if (showPreview)
+                {
+                    ImGui.SetCursorScreenPos(origin + new Vector2(width - PreviewWidth, 0));
+                    MenuChild("##ninjaPreview", new Vector2(PreviewWidth, height), ImGuiChildFlags.AlwaysUseWindowPadding, ImGuiWindowFlags.NoBackground,
+                        DrawMenuPreview);
+                }
+            }
+            finally
+            {
+                ImGui.PopStyleVar();
+            }
+        }
+        finally
+        {
+            MenuTheme.PopTheme();
+        }
+
+        ImGui.SetCursorScreenPos(origin + new Vector2(0, height + 4));
+        ImGui.Dummy(new Vector2(width, 1));
     }
 
-    /// <summary>A framed child window; always closed, and a failing page is reported instead of breaking the whole menu.</summary>
-    private void MenuChild(string id, Vector2 size, Color? background, Action draw)
+    /// <summary>A child window; always closed, and a failing page is reported instead of breaking the whole menu.</summary>
+    private void MenuChild(string id, Vector2 size, ImGuiChildFlags childFlags, ImGuiWindowFlags windowFlags, Action draw)
     {
-        if (background is { } color) ImGui.PushStyleColor(ImGuiCol.ChildBg, ToU32(color));
-        var visible = ImGui.BeginChild(id, size, ImGuiChildFlags.Border);
-        if (background != null) ImGui.PopStyleColor();
+        var visible = ImGui.BeginChild(id, size, childFlags, windowFlags);
         try
         {
             if (visible) draw();
@@ -141,52 +164,58 @@ public partial class Main
     /// <summary>A colour as ImGui packs it.</summary>
     private static uint ToU32(Color c) => ((uint)c.A << 24) | ((uint)c.B << 16) | ((uint)c.G << 8) | c.R;
 
-    #region Frame
+    #region Sidebar
 
-    private void DrawMenuNav()
+    private void DrawMenuNav(float height)
     {
-        var st = Settings.StyleSettings;
-        var drawList = ImGui.GetWindowDrawList();
+        var dl = ImGui.GetWindowDrawList();
+        var o = ImGui.GetWindowPos();
 
-        ImGui.SetWindowFontScale(1.2f);
-        MenuColoredText(MenuTitleColor, "i16xaNe.Ninja");
-        ImGui.SetWindowFontScale(1f);
-        MenuRule();
+        MenuTheme.SmallCaps(dl, "i16xaNe.Ninja", o + new Vector2(28, 30), 1.3f, MenuTheme.Gold);
+        dl.AddLine(o + new Vector2(0, 86), o + new Vector2(SidebarWidth, 86), MenuTheme.U32(MenuTheme.Separator));
 
         var pages = MenuPages;
-        const float rowHeight = 32f;
+        var y = 100f;
         for (var i = 0; i < pages.Length; i++)
         {
-            var page = pages[i];
-            var selected = i == _menuPage;
-            var position = ImGui.GetCursorScreenPos();
-            var width = ImGui.GetContentRegionAvail().X;
+            var label = T(pages[i].English, pages[i].Russian);
+            var min = o + new Vector2(14, y);
+            var size = new Vector2(SidebarWidth - 28, 42);
+            ImGui.SetCursorScreenPos(min);
+            if (ImGui.InvisibleButton($"##sec_{pages[i].Id}", size) && _menuPage != i)
+            {
+                _menuPage = i;
+                _menuShowAll = false;
+            }
 
-            ImGui.PushStyleColor(ImGuiCol.Header, ToU32(new Color(26, 21, 14)));
-            ImGui.PushStyleColor(ImGuiCol.HeaderHovered, ToU32(new Color(32, 26, 17)));
-            ImGui.PushStyleColor(ImGuiCol.HeaderActive, ToU32(new Color(40, 31, 18)));
-            if (ImGui.Selectable($"##nav_{page.Id}", selected, ImGuiSelectableFlags.None, new Vector2(width, rowHeight))) _menuPage = i;
             var hovered = ImGui.IsItemHovered();
-            ImGui.PopStyleColor(3);
+            var on = _menuPage == i;
+            if (on)
+            {
+                dl.AddRectFilled(min, min + size, MenuTheme.U32(MenuTheme.ActiveBg));
+                dl.AddRectFilled(min, min + new Vector2(3, size.Y), MenuTheme.U32(MenuTheme.Gold));
+            }
 
-            if (selected) drawList.AddRectFilled(position, position + new Vector2(3, rowHeight), ToU32(st.GoldAccentColor));
-            var dot = position + new Vector2(16, rowHeight / 2f);
-            MenuDiamond(drawList, dot, 8, selected ? st.GoldAccentColor.Value : hovered ? st.PanelBorderColor.Value : MenuChipBorderColor);
-            var text = T(page.English, page.Russian);
-            var textHeight = ImGui.CalcTextSize(text).Y;
-            var textColor = selected ? st.ValuableTextColor.Value : hovered ? st.SemiValuableTextColor.Value : st.NormalTextColor.Value;
-            drawList.AddText(position + new Vector2(30, MathF.Round((rowHeight - textHeight) / 2f)), ToU32(textColor), text);
+            var cy = min.Y + size.Y / 2;
+            MenuTheme.Diamond(dl, new Vector2(min.X + 18, cy), on ? 6f : 5f, on ? MenuTheme.Gold : hovered ? MenuTheme.GoldDim : MenuTheme.Mark);
+            var ts = MenuTheme.Measure(label, 1.1f);
+            MenuTheme.Text2(dl, label, new Vector2(min.X + 36, cy - ts.Y / 2), 1.1f, on ? MenuTheme.Gold : hovered ? MenuTheme.Text : MenuTheme.TextSoft);
+            if (hovered && !on) ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+            y += 48;
         }
 
-        // where the prices stand, at the bottom
-        var line = ImGui.GetTextLineHeightWithSpacing();
-        var bottom = ImGui.GetWindowHeight() - ImGui.GetStyle().WindowPadding.Y - line * 2 - 4;
-        if (ImGui.GetCursorPosY() < bottom) ImGui.SetCursorPosY(bottom);
-        MenuRule();
-        ImGui.PushTextWrapPos(0);
-        MenuColoredText(MenuFaintColor, Settings.DataSourceSettings.EffectiveLeague ?? "");
-        MenuColoredText(MenuFaintColor, PriceStatus());
-        ImGui.PopTextWrapPos();
+        // bottom: the language and where the prices stand
+        var bottom = o.Y + height;
+        dl.AddLine(new Vector2(o.X, bottom - 118), new Vector2(o.X + SidebarWidth, bottom - 118), MenuTheme.U32(MenuTheme.Separator));
+        ImGui.SetCursorScreenPos(new Vector2(o.X + 26, bottom - 104));
+        DrawLanguageSwitch();
+
+        dl.PushClipRect(new Vector2(o.X, bottom - 70), new Vector2(o.X + SidebarWidth - 14, bottom), true);
+        dl.AddText(new Vector2(o.X + 28, bottom - 62), MenuTheme.U32(MenuTheme.TextDim), Settings.DataSourceSettings.EffectiveLeague ?? "");
+        dl.AddText(new Vector2(o.X + 28, bottom - 40), MenuTheme.U32(MenuTheme.TextDim), PriceStatus());
+        dl.PopClipRect();
+        ImGui.SetCursorScreenPos(new Vector2(o.X, bottom - 2));
+        ImGui.Dummy(new Vector2(1, 1));
     }
 
     private string PriceStatus()
@@ -198,26 +227,137 @@ public partial class Main
             : T("prices loaded", "цены загружены");
     }
 
+    /// <summary>RU and EN with their flags. The menu, the panels and the captions switch at once.</summary>
+    private void DrawLanguageSwitch()
+    {
+        var style = Settings.StyleSettings;
+        var size = new Vector2(64, 28);
+        if (LanguageButton("RU", false, _menuRussian, size)) style.Language.Value = StyleSettings.LanguageRussian;
+        ImGui.SameLine(0, 8);
+        if (LanguageButton("EN", true, !_menuRussian, size)) style.Language.Value = StyleSettings.LanguageEnglish;
+        if (ImGui.IsItemHovered() || ImGui.IsMouseHoveringRect(ImGui.GetItemRectMin() - new Vector2(size.X + 8, 0), ImGui.GetItemRectMax()))
+        {
+            if (RussianWanted() && !FontHasCyrillic())
+            {
+                // always in English: this is the case when Russian letters cannot be drawn
+                MenuTheme.Tip("The ExileApi font has no Cyrillic letters, so Russian text would be shown as ????. To fix: ExileApi settings > Core > Fonts > glyph range > Cyrillic, then Apply.");
+            }
+        }
+
+        _menuRussian = UseRussianCaptions();
+    }
+
+    /// <summary>Flag + language code in the framed button style; returns true when a not selected language is clicked.</summary>
+    private static bool LanguageButton(string code, bool english, bool selected, Vector2 size)
+    {
+        var min = ImGui.GetCursorScreenPos();
+        var clicked = ImGui.InvisibleButton($"##lang.{code}", size);
+        var hovered = ImGui.IsItemHovered();
+        var max = min + size;
+        var dl = ImGui.GetWindowDrawList();
+        dl.AddRectFilled(min, max, MenuTheme.U32(selected ? MenuTheme.SegmentOnBg : MenuTheme.SegmentBg), 2f);
+        dl.AddRect(min, max, MenuTheme.U32(selected ? MenuTheme.Gold : hovered ? MenuTheme.GoldDim : MenuTheme.SegmentBorder), 2f, ImDrawFlags.None, selected ? 1.5f : 1f);
+
+        const float flagHeight = 12f;
+        var flagMin = new Vector2(min.X + 9, min.Y + (size.Y - flagHeight) / 2);
+        DrawFlag(english, flagMin, flagHeight);
+        var ts = ImGui.CalcTextSize(code);
+        dl.AddText(new Vector2(flagMin.X + flagHeight * 1.5f + 7, min.Y + (size.Y - ts.Y) / 2), MenuTheme.U32(selected ? MenuTheme.Gold : MenuTheme.Text), code);
+        if (hovered && !selected) ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+        return clicked && !selected;
+    }
+
+    /// <summary>Small flag drawn with shapes: the Russian tricolour or the Union Jack.</summary>
+    private static void DrawFlag(bool english, Vector2 min, float h)
+    {
+        var dl = ImGui.GetWindowDrawList();
+        var max = min + new Vector2(h * 1.5f, h);
+        uint C(float r, float g, float b) => ImGui.GetColorU32(new Vector4(r, g, b, 1f));
+
+        dl.PushClipRect(min, max, true);
+        if (!english)
+        {
+            var third = h / 3;
+            dl.AddRectFilled(min, new Vector2(max.X, min.Y + third), C(1f, 1f, 1f));
+            dl.AddRectFilled(new Vector2(min.X, min.Y + third), new Vector2(max.X, min.Y + third * 2), C(0f, 0.22f, 0.65f));
+            dl.AddRectFilled(new Vector2(min.X, min.Y + third * 2), max, C(0.84f, 0.17f, 0.12f));
+        }
+        else
+        {
+            var white = C(1f, 1f, 1f);
+            var red = C(0.78f, 0.06f, 0.18f);
+            var center = (min + max) / 2;
+            dl.AddRectFilled(min, max, C(0.004f, 0.13f, 0.41f));
+            dl.AddLine(min, max, white, h * 0.22f);
+            dl.AddLine(new Vector2(min.X, max.Y), new Vector2(max.X, min.Y), white, h * 0.22f);
+            dl.AddLine(min, max, red, h * 0.08f);
+            dl.AddLine(new Vector2(min.X, max.Y), new Vector2(max.X, min.Y), red, h * 0.08f);
+            dl.AddRectFilled(new Vector2(center.X - h * 0.17f, min.Y), new Vector2(center.X + h * 0.17f, max.Y), white);
+            dl.AddRectFilled(new Vector2(min.X, center.Y - h * 0.17f), new Vector2(max.X, center.Y + h * 0.17f), white);
+            dl.AddRectFilled(new Vector2(center.X - h * 0.1f, min.Y), new Vector2(center.X + h * 0.1f, max.Y), red);
+            dl.AddRectFilled(new Vector2(min.X, center.Y - h * 0.1f), new Vector2(max.X, center.Y + h * 0.1f), red);
+        }
+
+        dl.PopClipRect();
+        dl.AddRect(min, max, ImGui.GetColorU32(new Vector4(0, 0, 0, 0.6f)));
+    }
+
+    #endregion
+
+    #region Page
+
     private void DrawMenuPage(MenuPage page)
     {
-        ImGui.SetWindowFontScale(1.3f);
-        MenuColoredText(MenuTitleColor, T(page.English, page.Russian));
-        ImGui.SetWindowFontScale(1f);
-        ImGui.PushTextWrapPos(0);
-        MenuColoredText(MenuMutedColor, T(page.HintEnglish, page.HintRussian));
-        ImGui.PopTextWrapPos();
-        ImGui.Dummy(new Vector2(1, 8));
-
+        PageHeader(T(page.English, page.Russian), T(page.HintEnglish, page.HintRussian));
         page.Simple();
         if (page.Details == null) return;
 
-        ImGui.Dummy(new Vector2(1, 10));
-        ImGui.PushStyleColor(ImGuiCol.Text, ToU32(MenuTitleColor));
-        var open = ImGui.CollapsingHeader($"{T("All settings of this section", "Все настройки раздела")}###details_{page.Id}");
-        ImGui.PopStyleColor();
-        if (!open) return;
-        ImGui.Spacing();
-        page.Details();
+        if (_menuShowAll)
+        {
+            ImGui.Dummy(new Vector2(1, 12));
+            page.Details();
+        }
+
+        MoreLink();
+    }
+
+    private static void PageHeader(string title, string subtitle)
+    {
+        var dl = ImGui.GetWindowDrawList();
+        var pos = ImGui.GetCursorScreenPos();
+        var width = ImGui.GetContentRegionAvail().X;
+        MenuTheme.SmallCaps(dl, title, pos, 1.45f, MenuTheme.Gold);
+        var titleHeight = MenuTheme.Measure("A", 1.45f).Y;
+        var line = ImGui.GetTextLineHeightWithSpacing();
+        var lines = MenuTheme.Wrap(subtitle, width);
+        for (var i = 0; i < lines.Length; i++)
+        {
+            dl.AddText(pos + new Vector2(0, titleHeight + 12 + i * line), MenuTheme.U32(MenuTheme.TextDim), lines[i]);
+        }
+
+        ImGui.SetCursorScreenPos(pos + new Vector2(0, titleHeight + 12 + lines.Length * line + 18));
+        ImGui.Dummy(new Vector2(1, 1));
+        var y = ImGui.GetCursorScreenPos().Y;
+        dl.AddLine(new Vector2(pos.X, y), new Vector2(pos.X + width, y), MenuTheme.U32(MenuTheme.Separator));
+    }
+
+    /// <summary>"All settings of the section" with a drawn triangle (the font has no arrow glyphs), at the bottom of the page.</summary>
+    private void MoreLink()
+    {
+        var label = _menuShowAll ? T("Fewer settings", "Меньше настроек") : T("All settings of the section", "Все настройки раздела");
+        var bottom = ImGui.GetWindowPos().Y + ImGui.GetWindowHeight() - 56;
+        var pos = ImGui.GetCursorScreenPos();
+        if (pos.Y + 20 < bottom) pos.Y = bottom;
+        else pos.Y += 18;
+        ImGui.SetCursorScreenPos(pos);
+        var ts = MenuTheme.Measure(label, 1.08f);
+        if (ImGui.InvisibleButton("##more", ts + new Vector2(22, 6))) _menuShowAll = !_menuShowAll;
+        var hovered = ImGui.IsItemHovered();
+        var color = hovered ? MenuTheme.GoldHover : MenuTheme.Gold;
+        var dl = ImGui.GetWindowDrawList();
+        MenuTheme.Text2(dl, label, pos, 1.08f, color);
+        MenuTheme.Arrow(dl, new Vector2(pos.X + ts.X + 13, pos.Y + ts.Y / 2), ts.Y * 0.5f, color, _menuShowAll);
+        if (hovered) ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
     }
 
     #endregion
@@ -225,13 +365,6 @@ public partial class Main
     #region Widgets
 
     private string T(string english, string russian) => _menuRussian ? russian : english;
-
-    private void MenuRule()
-    {
-        var position = ImGui.GetCursorScreenPos();
-        ImGui.GetWindowDrawList().AddLine(position + new Vector2(0, 3), position + new Vector2(ImGui.GetContentRegionAvail().X, 3), ToU32(MenuRuleColor));
-        ImGui.Dummy(new Vector2(1, 7));
-    }
 
     private static void MenuDiamond(ImDrawListPtr drawList, Vector2 center, float size, Color color)
     {
@@ -276,7 +409,7 @@ public partial class Main
     private void MenuSection(string english, string russian)
     {
         ImGui.Spacing();
-        ImGui.PushStyleColor(ImGuiCol.Text, ToU32(MenuMutedColor));
+        ImGui.PushStyleColor(ImGuiCol.Text, MenuTheme.Gold);
         ImGui.SeparatorText(T(english, russian));
         ImGui.PopStyleColor();
     }
@@ -293,17 +426,14 @@ public partial class Main
         if (english == null) return;
         ImGui.SameLine();
         ImGui.TextDisabled("(?)");
-        if (!ImGui.IsItemHovered()) return;
-        if (!ImGui.BeginTooltip()) return;
-        ImGui.PushTextWrapPos(380);
-        ImGui.TextUnformatted(T(english, russian ?? english));
-        ImGui.PopTextWrapPos();
-        ImGui.EndTooltip();
+        if (ImGui.IsItemHovered()) MenuTheme.Tip(T(english, russian ?? english));
     }
 
-    private static void MenuColoredText(Color color, string text)
+    private static void MenuColoredText(Color color, string text) => MenuColoredText(MenuTheme.FromColor(color), text);
+
+    private static void MenuColoredText(Vector4 color, string text)
     {
-        ImGui.PushStyleColor(ImGuiCol.Text, ToU32(color));
+        ImGui.PushStyleColor(ImGuiCol.Text, color);
         ImGui.TextUnformatted(text);
         ImGui.PopStyleColor();
     }
@@ -322,7 +452,7 @@ public partial class Main
         var label = $"{T(english, russian)}##{id}";
         ImGui.SetNextItemWidth(MenuItemWidth);
         var changed = node.Max - node.Min > 400
-            ? ImGui.DragInt(label, ref value, Math.Max(1f, (node.Max - node.Min) / 2500f), node.Min, node.Max)
+            ? ImGui.InputInt(label, ref value, 0, 0)
             : ImGui.SliderInt(label, ref value, node.Min, node.Max);
         if (changed) node.Value = Math.Clamp(value, node.Min, node.Max);
         MenuHelp(helpEnglish, helpRussian);
@@ -334,7 +464,7 @@ public partial class Main
         var label = $"{T(english, russian)}##{id}";
         ImGui.SetNextItemWidth(MenuItemWidth);
         var changed = node.Max - node.Min > 400
-            ? ImGui.DragFloat(label, ref value, Math.Max(1f, (node.Max - node.Min) / 2500f), node.Min, node.Max, "%.0f")
+            ? ImGui.InputFloat(label, ref value, 0, 0, "%.0f")
             : ImGui.SliderFloat(label, ref value, node.Min, node.Max, "%.2f");
         if (changed) node.Value = Math.Clamp(value, node.Min, node.Max);
         MenuHelp(helpEnglish, helpRussian);
@@ -391,136 +521,107 @@ public partial class Main
 
     #region Rows
 
-    /// <summary>The caption of a row; the control goes to its right, at the same place in every row.</summary>
-    private void RowLabel(string english, string russian)
-    {
-        var text = T(english, russian);
-        ImGui.AlignTextToFramePadding();
-        ImGui.TextUnformatted(text);
-        // a caption longer than the column pushes its control right instead of running under it
-        ImGui.SameLine(MathF.Max(RowLabelWidth, ImGui.CalcTextSize(text).X + ImGui.GetStyle().WindowPadding.X + 12));
-    }
+    /// <summary>Something drawn after the main control of a row: a number field, a slider. Its width keeps the row aligned.</summary>
+    private readonly record struct RowAddon(float Width, Action Draw);
 
-    private void RowEnd() => MenuRule();
+    private const float AddonInputWidth = 84f;
+    private const float AddonGap = 14f;
 
-    /// <param name="extra">More controls on the same row, after the switch: the number the switch is about</param>
-    private void RowSwitch(string id, ToggleNode node, string english, string russian, string helpEnglish = null, string helpRussian = null, Action extra = null)
-    {
-        RowLabel(english, russian);
-        var value = node.Value;
-        if (Switch(id, ref value)) node.Value = value;
-        if (extra != null) RowExtra(extra);
-        MenuHelp(helpEnglish, helpRussian);
-        RowEnd();
-    }
+    /// <summary>A setting row: the caption left (hover the circle for the help), the control right.</summary>
+    private void MenuRow(string english, string russian, string helpEnglish, string helpRussian, float controlWidth, Action control, bool enabled = true,
+        Vector4? labelColor = null) =>
+        MenuTheme.Row(T(english, russian), helpEnglish == null ? null : T(helpEnglish, helpRussian ?? helpEnglish),
+            new Vector2(controlWidth, MenuTheme.ControlHeight), control, enabled, labelColor);
 
-    /// <summary>Controls that follow on the same row, or on the next one under the controls when the row is full.</summary>
-    private static void RowExtra(Action extra, float width = 170)
+    /// <summary>Puts the cursor where a native widget of frame height sits centred in a row.</summary>
+    private static void CenterFrame(Vector2 start) =>
+        ImGui.SetCursorScreenPos(start + new Vector2(0, MathF.Round((MenuTheme.ControlHeight - ImGui.GetFrameHeight()) / 2)));
+
+    /// <param name="extra">A number in the same row, before the switch: the value the switch is about</param>
+    private void RowSwitch(string id, ToggleNode node, string english, string russian, string helpEnglish = null, string helpRussian = null, RowAddon? extra = null)
     {
-        ImGui.SameLine(0, 10);
-        if (ImGui.GetContentRegionAvail().X < width)
+        var width = MenuTheme.ToggleSize.X + (extra is { } addon ? addon.Width + AddonGap : 0);
+        MenuRow(english, russian, helpEnglish, helpRussian, width, () =>
         {
-            ImGui.NewLine();
-            ImGui.SetCursorPosX(RowLabelWidth);
-        }
+            var start = ImGui.GetCursorScreenPos();
+            var x = start.X;
+            if (extra is { } a)
+            {
+                a.Draw();
+                x += a.Width + AddonGap;
+            }
 
-        extra();
+            // the switch stays at the right edge whether the number is shown or not
+            ImGui.SetCursorScreenPos(new Vector2(x, start.Y + (MenuTheme.ControlHeight - MenuTheme.ToggleSize.Y) / 2));
+            MenuTheme.Toggle($"##switch_{id}", node);
+        });
     }
 
-    /// <summary>A number of chaos typed by the player: drag it, or double click to type.</summary>
-    private void ChaosInput(string id, RangeNode<int> node) => IntInput(id, node, "chaos and more", "хаоса и дороже");
-
-    /// <summary>A whole number in a row, with what it counts after it.</summary>
-    private void IntInput(string id, RangeNode<int> node, string suffixEnglish, string suffixRussian)
+    /// <summary>A row of answers to pick one from.</summary>
+    /// <param name="extra">More after the answers: the number of a custom answer</param>
+    private void RowChoice(string id, string english, string russian, IReadOnlyList<string> options, int selected, Action<int> pick,
+        string helpEnglish = null, string helpRussian = null, RowAddon? extra = null)
     {
-        var value = node.Value;
-        ImGui.SetNextItemWidth(84);
-        if (ImGui.InputInt($"##{id}", ref value, 0, 0)) node.Value = Math.Clamp(value, node.Min, node.Max);
-        InputHint();
-        ImGui.SameLine();
-        ImGui.TextDisabled(T(suffixEnglish, suffixRussian));
+        var segments = MenuTheme.SegmentedWidth(options);
+        var width = segments + (extra is { } addon ? addon.Width + AddonGap : 0);
+        MenuRow(english, russian, helpEnglish, helpRussian, width, () =>
+        {
+            var start = ImGui.GetCursorScreenPos();
+            var clicked = MenuTheme.Segmented($"##{id}", options, selected);
+            if (extra is { } a)
+            {
+                ImGui.SetCursorScreenPos(start + new Vector2(segments + AddonGap, 0));
+                a.Draw();
+            }
+
+            if (clicked >= 0 && clicked != selected) pick(clicked);
+        });
     }
 
-    /// <summary>A fractional number in a row, with what it counts after it.</summary>
-    private void FloatInput(string id, RangeNode<float> node, float speed, string format, string suffixEnglish, string suffixRussian)
+    /// <summary>A whole number with what it counts after it.</summary>
+    private RowAddon IntAddon(string id, RangeNode<int> node, string suffixEnglish, string suffixRussian)
     {
-        var value = node.Value;
-        ImGui.SetNextItemWidth(84);
-        if (ImGui.InputFloat($"##{id}", ref value, 0, 0, format)) node.Value = Math.Clamp(value, node.Min, node.Max);
-        InputHint();
-        ImGui.SameLine();
-        ImGui.TextDisabled(T(suffixEnglish, suffixRussian));
+        var suffix = T(suffixEnglish, suffixRussian);
+        return new RowAddon(AddonInputWidth + 8 + ImGui.CalcTextSize(suffix).X, () =>
+        {
+            var start = ImGui.GetCursorScreenPos();
+            CenterFrame(start);
+            var value = node.Value;
+            ImGui.SetNextItemWidth(AddonInputWidth);
+            if (ImGui.InputInt($"##{id}", ref value, 0, 0)) node.Value = Math.Clamp(value, node.Min, node.Max);
+            InputHint();
+            AddonSuffix(start, suffix);
+        });
+    }
+
+    /// <summary>A fractional number with what it counts after it.</summary>
+    private RowAddon FloatAddon(string id, RangeNode<float> node, string format, string suffixEnglish, string suffixRussian)
+    {
+        var suffix = T(suffixEnglish, suffixRussian);
+        return new RowAddon(AddonInputWidth + 8 + ImGui.CalcTextSize(suffix).X, () =>
+        {
+            var start = ImGui.GetCursorScreenPos();
+            CenterFrame(start);
+            var value = node.Value;
+            ImGui.SetNextItemWidth(AddonInputWidth);
+            if (ImGui.InputFloat($"##{id}", ref value, 0, 0, format)) node.Value = Math.Clamp(value, node.Min, node.Max);
+            InputHint();
+            AddonSuffix(start, suffix);
+        });
+    }
+
+    /// <summary>A number of chaos typed by the player.</summary>
+    private RowAddon ChaosAddon(string id, RangeNode<int> node) => IntAddon(id, node, "chaos and more", "хаоса и дороже");
+
+    private static void AddonSuffix(Vector2 start, string suffix)
+    {
+        var ts = ImGui.CalcTextSize(suffix);
+        ImGui.GetWindowDrawList().AddText(start + new Vector2(AddonInputWidth + 8, (MenuTheme.ControlHeight - ts.Y) / 2), MenuTheme.U32(MenuTheme.TextDim), suffix);
     }
 
     private void InputHint()
     {
         if (ImGui.IsItemHovered()) ImGui.SetTooltip(T("Click and type a number", "Щёлкните и введите число"));
-    }
-
-    /// <summary>An on/off switch: a golden track with the knob on the right when on.</summary>
-    private bool Switch(string id, ref bool value)
-    {
-        var st = Settings.StyleSettings;
-        var height = ImGui.GetFrameHeight();
-        var size = new Vector2(MathF.Round(height * 1.85f), height);
-        var position = ImGui.GetCursorScreenPos();
-        var clicked = ImGui.InvisibleButton($"##switch_{id}", size);
-        if (clicked) value = !value;
-        var hovered = ImGui.IsItemHovered();
-
-        var drawList = ImGui.GetWindowDrawList();
-        var radius = size.Y / 2f;
-        var track = value ? st.GoldAccentColor.Value : new Color(42, 36, 27);
-        var edge = value ? MenuTitleColor : hovered ? st.PanelBorderColor.Value : new Color(58, 51, 40);
-        drawList.AddRectFilled(position, position + size, ToU32(track), radius);
-        drawList.AddRect(position, position + size, ToU32(edge), radius);
-        var knob = new Vector2(value ? position.X + size.X - radius : position.X + radius, position.Y + radius);
-        drawList.AddCircleFilled(knob, radius - 3, ToU32(value ? new Color(26, 18, 6) : MenuFaintColor), 20);
-        return clicked;
-    }
-
-    /// <summary>One answer of a choice: a flat button, golden when chosen.</summary>
-    private bool Chip(string id, string label, bool selected)
-    {
-        var st = Settings.StyleSettings;
-        ImGui.PushStyleColor(ImGuiCol.Button, ToU32(selected ? MenuChipSelectedColor : MenuChipColor));
-        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, ToU32(selected ? new Color(52, 38, 16) : new Color(30, 25, 18)));
-        ImGui.PushStyleColor(ImGuiCol.ButtonActive, ToU32(new Color(60, 44, 18)));
-        ImGui.PushStyleColor(ImGuiCol.Text, ToU32(selected ? st.ValuableTextColor.Value : st.NormalTextColor.Value));
-        ImGui.PushStyleColor(ImGuiCol.Border, ToU32(selected ? st.GoldAccentColor.Value : MenuChipBorderColor));
-        ImGui.PushStyleVar(ImGuiStyleVar.FrameBorderSize, 1f);
-        ImGui.PushStyleVar(ImGuiStyleVar.FrameRounding, 0f);
-        var clicked = ImGui.Button($"{label}##{id}");
-        ImGui.PopStyleVar(2);
-        ImGui.PopStyleColor(5);
-        return clicked;
-    }
-
-    /// <summary>A row of answers to pick one from; they wrap under each other when the page is narrow.</summary>
-    /// <param name="extra">More controls after the answers: the number of a custom answer</param>
-    private void RowChoice(string id, string english, string russian, IReadOnlyList<string> options, int selected, Action<int> pick,
-        string helpEnglish = null, string helpRussian = null, Action extra = null)
-    {
-        RowLabel(english, russian);
-        var padding = ImGui.GetStyle().FramePadding.X * 2 + 2;
-        for (var i = 0; i < options.Count; i++)
-        {
-            if (i > 0)
-            {
-                ImGui.SameLine(0, 4);
-                if (ImGui.GetContentRegionAvail().X < ImGui.CalcTextSize(options[i]).X + padding)
-                {
-                    ImGui.NewLine();
-                    ImGui.SetCursorPosX(RowLabelWidth);
-                }
-            }
-
-            if (Chip($"{id}_{i}", options[i], i == selected) && i != selected) pick(i);
-        }
-
-        if (extra != null) RowExtra(extra);
-        MenuHelp(helpEnglish, helpRussian);
-        RowEnd();
     }
 
     /// <summary>The value levels as answers, each with the chaos value it starts at: "Valuable 50+".</summary>
@@ -549,8 +650,7 @@ public partial class Main
         options.Add(T("Custom", "Своё"));
         var selected = choice.IsCustom ? customIndex : Math.Clamp(choice.Level.Value, from, 3) - from;
         RowChoice(id, english, russian, options, selected, i => choice.Level.Value = i == customIndex ? LevelChoice.Custom : i + from,
-            helpEnglish, helpRussian,
-            choice.IsCustom ? () => ChaosInput($"{id}_chaos", choice.Chaos) : null);
+            helpEnglish, helpRussian, choice.IsCustom ? ChaosAddon($"{id}_chaos", choice.Chaos) : null);
     }
 
     /// <summary>Steps of a number whose "Custom" shows a slider, opened by hand or because the number lies between the steps.</summary>
@@ -569,6 +669,16 @@ public partial class Main
         var customIndex = steps.Count;
         var custom = matched < 0 || _customStepsOpen.Contains(id);
         var options = steps.Select(x => T(x.English, x.Russian)).Append(T("Custom", "Своё")).ToList();
+        const float sliderWidth = 140f;
+        RowAddon? slider = custom
+            ? new RowAddon(sliderWidth, () =>
+            {
+                CenterFrame(ImGui.GetCursorScreenPos());
+                var value = node.Value;
+                ImGui.SetNextItemWidth(sliderWidth);
+                if (ImGui.SliderFloat($"##{id}_custom", ref value, node.Min, node.Max, "%.2f")) node.Value = Math.Clamp(value, node.Min, node.Max);
+            })
+            : null;
         RowChoice(id, english, russian, options, custom ? customIndex : matched, i =>
             {
                 if (i == customIndex)
@@ -580,15 +690,30 @@ public partial class Main
                 _customStepsOpen.Remove(id);
                 node.Value = steps[i].Value;
             },
-            helpEnglish, helpRussian,
-            custom
-                ? () =>
-                {
-                    var value = node.Value;
-                    ImGui.SetNextItemWidth(130);
-                    if (ImGui.SliderFloat($"##{id}_custom", ref value, node.Min, node.Max, "%.2f")) node.Value = Math.Clamp(value, node.Min, node.Max);
-                }
-                : null);
+            helpEnglish, helpRussian, slider);
+    }
+
+    /// <summary>A row with the list of sounds and a button that plays the chosen one.</summary>
+    private void RowSound(string id, ListNode node, string english, string russian, string helpEnglish, string helpRussian)
+    {
+        MenuRow(english, russian, helpEnglish, helpRussian, MenuItemWidth + 8 + ImGui.GetFrameHeight(), () =>
+        {
+            CenterFrame(ImGui.GetCursorScreenPos());
+            ComboBox($"##sound_{id}", node, SoundDisplayName);
+            ImGui.SameLine(0, 8);
+            ListenButton(id, node.Value);
+        });
+    }
+
+    /// <summary>A row with one framed button; returns true when it is clicked.</summary>
+    private bool RowButton(string id, string english, string russian, string buttonEnglish, string buttonRussian, string helpEnglish = null,
+        string helpRussian = null, bool enabled = true)
+    {
+        var clicked = false;
+        string[] button = [T(buttonEnglish, buttonRussian)];
+        MenuRow(english, russian, helpEnglish, helpRussian, MenuTheme.SegmentedWidth(button),
+            () => clicked = MenuTheme.Segmented($"##{id}", button, -1) == 0, enabled);
+        return clicked && enabled;
     }
 
     #endregion
@@ -608,17 +733,17 @@ public partial class Main
             "For prices on items and on the ground. Panels, alerts and the tooltip always show the icons.",
             "Для цен на предметах и на земле. В панелях, уведомлениях и подсказке всегда иконки.");
         RowSwitch("showInDivines", style.ShowExpensiveInDivines, "Expensive prices in divines", "Дорогое в бошечках", extra: style.ShowExpensiveInDivines
-            ? () => FloatInput("divineSwitch", style.DivineSwitchThreshold, 0.05f, "%.2f", "divine and more", "бошечки и дороже")
+            ? FloatAddon("divineSwitch", style.DivineSwitchThreshold, "%.2f", "divine and more", "бошечки и дороже")
             : null);
         RowSwitch("overlayMinOnly", overlay.ShowAboveMinValueOnly, "Hide cheap items", "Скрывать дешёвое", extra: overlay.ShowAboveMinValueOnly
-            ? () => FloatInput("overlayMin", overlay.MinValueForDisplay, 0.1f, "%.1f", "chaos and cheaper", "хаоса и дешевле")
+            ? FloatAddon("overlayMin", overlay.MinValueForDisplay, "%.1f", "chaos and cheaper", "хаоса и дешевле")
             : null);
         DrawValueLevels();
     }
 
     /// <summary>
-    /// The three value levels: one scale for the colour of a price, the ground, the glow, the alerts and the sound.
-    /// They always stay in order: raising one pushes the next up.
+    /// The three levels of the price colour, each a row in its own colour. They always stay in order: raising one pushes the
+    /// next up, once the number is typed in.
     /// </summary>
     private void DrawValueLevels()
     {
@@ -626,43 +751,44 @@ public partial class Main
         var st = Settings.StyleSettings;
         var levels = new[]
         {
-            (Node: v.SemiValuableColorThreshold, Name: T("Notable from", "Заметное от"), Color: st.SemiValuableTextColor.Value),
-            (Node: v.ValuableColorThreshold, Name: T("Valuable from", "Ценное от"), Color: st.ValuableTextColor.Value),
-            (Node: v.ExtraValuableColorThreshold, Name: T("Extra valuable from", "Очень ценное от"), Color: st.ExtraValuableTextColor.Value),
+            (Node: v.SemiValuableColorThreshold, English: "Colour: notable from", Russian: "Цвет: заметное от", Color: st.SemiValuableTextColor.Value),
+            (Node: v.ValuableColorThreshold, English: "Colour: valuable from", Russian: "Цвет: ценное от", Color: st.ValuableTextColor.Value),
+            (Node: v.ExtraValuableColorThreshold, English: "Colour: extra valuable from", Russian: "Цвет: очень ценное от", Color: st.ExtraValuableTextColor.Value),
         };
 
-        RowLabel("Price colour", "Цвет цены");
+        var suffix = T("chaos", "хаоса");
         for (var i = 0; i < levels.Length; i++)
         {
-            if (i > 0) ImGui.SetCursorPosX(RowLabelWidth);
-            ImGui.AlignTextToFramePadding();
-            MenuColoredText(levels[i].Color, levels[i].Name);
-            ImGui.SameLine(RowLabelWidth + 140);
-            var value = levels[i].Node.Value;
-            ImGui.SetNextItemWidth(90);
-            if (ImGui.InputInt($"##valueLevel{i}", ref value, 0, 0)) levels[i].Node.Value = Math.Clamp(value, 0, 100000);
-            // the order is put right once the number is typed in, not at every key: typing 500 passes through 5
-            if (ImGui.IsItemDeactivatedAfterEdit()) SetValueLevel(i, levels[i].Node.Value);
-            ImGui.SameLine();
-            ImGui.TextDisabled(T("chaos", "хаоса"));
-            if (i == 0)
-            {
-                MenuHelp(
-                    "The colour of a price and the golden frame of extra valuable items; the extra valuable level also picks the second drop sound. The ground, the glow, the alerts and the sound have their own choice on their pages.",
-                    "Цвет цены и золотая рамка у очень ценного; уровень «очень ценное» также выбирает второй звук дропа. Земля, свечение, уведомления и звук настраиваются на своих страницах.");
-            }
+            var level = i;
+            var (node, english, russian, color) = levels[i];
+            MenuRow(english, russian,
+                i == 0
+                    ? "The colour of a price and the golden frame of extra valuable items; the extra valuable level also picks the second drop sound. The ground, the glow, the alerts and the sound have their own choice on their pages."
+                    : null,
+                "Цвет цены и золотая рамка у очень ценного; уровень «очень ценное» также выбирает второй звук дропа. Земля, свечение, уведомления и звук настраиваются на своих страницах.",
+                AddonInputWidth + 8 + ImGui.CalcTextSize(suffix).X, () =>
+                {
+                    var start = ImGui.GetCursorScreenPos();
+                    CenterFrame(start);
+                    var value = node.Value;
+                    ImGui.SetNextItemWidth(AddonInputWidth);
+                    if (ImGui.InputInt($"##valueLevel{level}", ref value, 0, 0)) node.Value = Math.Clamp(value, 0, 100000);
+                    // the order is put right once the number is typed in, not at every key: typing 500 passes through 5
+                    if (ImGui.IsItemDeactivatedAfterEdit()) SetValueLevel(level, node.Value);
+                    InputHint();
+                    AddonSuffix(start, suffix);
+                },
+                labelColor: MenuTheme.FromColor(color));
         }
 
-        ImGui.SetCursorPosX(RowLabelWidth);
         var defaults = new VisualPriceSettings();
-        if (ImGui.SmallButton($"{T("Back to", "Вернуть")} {defaults.SemiValuableColorThreshold.Value} / {defaults.ValuableColorThreshold.Value} / {defaults.ExtraValuableColorThreshold.Value}##valueLevelsReset"))
+        var reset = $"{defaults.SemiValuableColorThreshold.Value} / {defaults.ValuableColorThreshold.Value} / {defaults.ExtraValuableColorThreshold.Value}";
+        if (RowButton("valueLevelsReset", "Default colour levels", "Цвет по умолчанию", $"Back to {reset}", $"Вернуть {reset}"))
         {
             v.SemiValuableColorThreshold.Value = defaults.SemiValuableColorThreshold.Value;
             v.ValuableColorThreshold.Value = defaults.ValuableColorThreshold.Value;
             v.ExtraValuableColorThreshold.Value = defaults.ExtraValuableColorThreshold.Value;
         }
-
-        RowEnd();
     }
 
     private void SetValueLevel(int level, int value)
@@ -874,9 +1000,7 @@ public partial class Main
             "1 - обычный размер. Текст, иконки, стрелка и отступы меняются вместе.");
         RowLevel("alertsFrom", alerts.From, 1, "Show from", "Показывать от");
 
-        RowLabel("On the screen", "На экране");
-        if (ImGui.Button($"{T("Show an example for 8 seconds", "Показать пример на 8 секунд")}##alertsPreview")) StartAlertPreview();
-        RowEnd();
+        if (RowButton("alertsPreview", "On the screen", "На экране", "Show an example for 8 seconds", "Показать пример на 8 секунд")) StartAlertPreview();
     }
 
     private void DrawAlertsDetails()
@@ -903,20 +1027,11 @@ public partial class Main
         RowSwitch("soundOn", sound.Enabled, "Drop sound", "Звук дропа");
         RowLevel("soundFrom", sound.From, 1, "Play from", "Звучать от");
 
-        RowLabel("Valuable drop", "Ценный дроп");
-        ComboBox("##soundValuable", sound.ValuableSound, SoundDisplayName);
-        ImGui.SameLine();
-        ListenButton("valuable", sound.ValuableSound.Value);
-        RowEnd();
+        RowSound("valuable", sound.ValuableSound, "Valuable drop", "Ценный дроп", null, null);
 
-        RowLabel("Extra valuable drop", "Очень ценный дроп");
-        ComboBox("##soundExtra", sound.ExtraValuableSound, SoundDisplayName);
-        ImGui.SameLine();
-        ListenButton("extra", sound.ExtraValuableSound.Value);
-        MenuHelp(
+        RowSound("extra", sound.ExtraValuableSound, "Extra valuable drop", "Очень ценный дроп",
             $"From {FormatCompact(LevelFloor(3), 0)} chaos, the extra valuable level on the Prices page.",
             $"От {FormatCompact(LevelFloor(3), 0)} хаоса - уровень «очень ценное» в разделе «Цены».");
-        RowEnd();
 
         RowSteps("soundVolume", sound.Volume, "Volume", "Громкость",
             [(0.5f, "Quiet", "Тихо"), (1f, "Medium", "Средне"), (1.6f, "Loud", "Громко")]);
@@ -941,7 +1056,7 @@ public partial class Main
                 ImGui.TableNextColumn();
                 ImGui.AlignTextToFramePadding();
                 var inUse = name == sound.ValuableSound.Value || name == sound.ExtraValuableSound.Value;
-                if (inUse) MenuColoredText(Settings.StyleSettings.ValuableTextColor, SoundDisplayName(name));
+                if (inUse) MenuColoredText(MenuTheme.Gold, SoundDisplayName(name));
                 else ImGui.TextUnformatted(SoundDisplayName(name));
                 ImGui.TableNextColumn();
                 ImGui.BeginDisabled(name == sound.ValuableSound.Value);
@@ -1024,11 +1139,8 @@ public partial class Main
             "Цены на наградах и, начиная с первой пройденной волны, панель: сколько заработано, следующая волна и последний раунд.");
         RowSwitch("hoverShow", Settings.HoveredItemSettings.Show, "Price tooltip on hover", "Подсказка с ценой при наведении");
 
-        RowLabel("Moved panels", "Сдвинутые панели");
-        ImGui.BeginDisabled(style.PanelOffsets.Count == 0);
-        if (ImGui.Button($"{T("Put all panels back", "Вернуть все на место")}##resetPanels")) style.PanelOffsets.Clear();
-        ImGui.EndDisabled();
-        RowEnd();
+        if (RowButton("resetPanels", "Moved panels", "Сдвинутые панели", "Put all panels back", "Вернуть все на место", enabled: style.PanelOffsets.Count > 0))
+            style.PanelOffsets.Clear();
     }
 
     private void DrawPanelsDetails()
@@ -1117,11 +1229,10 @@ public partial class Main
     {
         var style = Settings.StyleSettings;
 
-        string[] languages = [StyleSettings.LanguageAuto, StyleSettings.LanguageRussian, StyleSettings.LanguageEnglish];
-        RowChoice("language", "Language", "Язык", [T("Auto", "Авто"), "Русский", "English"],
-            Array.IndexOf(languages, style.Language.Value), i => style.Language.Value = languages[i],
-            "Of the menu and the captions. Auto picks Russian when Windows or the game client is in Russian and the ExileApi font has Cyrillic letters.",
-            "Меню и подписей. «Авто» включает русский, если Windows или клиент игры на русском и в шрифте ExileApi есть кириллица.");
+        RowChoice("menuLook", "Menu colours", "Цвета меню", [T("ExileApi theme", "Тема ExileApi"), T("Dark gold", "Тёмно-золотая")],
+            style.MenuFromTheme.Value ? 0 : 1, i => style.MenuFromTheme.Value = i == 0,
+            "ExileApi theme: the menu takes the background, text and accent colours of the current ExileApi theme. Dark gold: the built-in look. The language is at the bottom of the sidebar.",
+            "Тема ExileApi: меню берёт фон, текст и акцентный цвет текущей темы ExileApi. Тёмно-золотая: встроенный вид. Язык - внизу бокового меню.");
         if (RussianWanted() && !FontHasCyrillic())
         {
             // always in English: this is the case when Russian letters cannot be drawn
@@ -1192,23 +1303,29 @@ public partial class Main
     {
         var data = Settings.DataSourceSettings;
 
-        RowLabel("League", "Лига");
-        ImGui.BeginDisabled(data.UseCustomLeague);
-        if (ComboBox("##league", data.League)) StartDataReload(data.EffectiveLeague, false);
-        ImGui.EndDisabled();
-        RowEnd();
+        MenuRow("League", "Лига", null, null, MenuItemWidth, () =>
+        {
+            CenterFrame(ImGui.GetCursorScreenPos());
+            if (ComboBox("##league", data.League)) StartDataReload(data.EffectiveLeague, false);
+        }, !data.UseCustomLeague);
 
         RowSwitch("syncLeague", data.SyncCurrentLeague, "Follow the league of the character", "Брать лигу текущего персонажа");
 
-        RowLabel("Prices", "Цены");
-        if (ImGui.Button($"{T("Reload prices", "Обновить цены")}##reloadPrices")) StartDataReload(data.EffectiveLeague, true);
-        ImGui.SameLine();
-        if (CollectedData == null && _updating == 0) MenuColoredText(Settings.StyleSettings.LossColor, PriceStatus());
-        else ImGui.TextDisabled(PriceStatus());
-        RowEnd();
+        var status = PriceStatus();
+        string[] reload = [T("Reload prices", "Обновить цены")];
+        MenuRow("Prices", "Цены", null, null, ImGui.CalcTextSize(status).X + AddonGap + MenuTheme.SegmentedWidth(reload), () =>
+        {
+            var start = ImGui.GetCursorScreenPos();
+            var ts = ImGui.CalcTextSize(status);
+            var failed = CollectedData == null && _updating == 0;
+            ImGui.GetWindowDrawList().AddText(start + new Vector2(0, (MenuTheme.ControlHeight - ts.Y) / 2),
+                MenuTheme.U32(failed ? MenuTheme.FromColor(Settings.StyleSettings.LossColor) : MenuTheme.TextDim), status);
+            ImGui.SetCursorScreenPos(start + new Vector2(ts.X + AddonGap, 0));
+            if (MenuTheme.Segmented("##reloadPrices", reload, -1) == 0) StartDataReload(data.EffectiveLeague, true);
+        });
 
         RowSwitch("autoReload", data.AutoReload, "Reload automatically", "Обновлять автоматически", extra: data.AutoReload
-            ? () => IntInput("reloadPeriod", data.ReloadPeriod, "minutes apart", "минут между обновлениями")
+            ? IntAddon("reloadPeriod", data.ReloadPeriod, "minutes apart", "минут между обновлениями")
             : null);
     }
 

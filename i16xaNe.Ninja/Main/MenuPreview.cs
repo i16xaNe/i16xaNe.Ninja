@@ -18,8 +18,8 @@ public partial class Main
     {
         var width = ImGui.GetContentRegionAvail().X;
 
-        MenuColoredText(MenuMutedColor, T("PREVIEW", "ПРЕДПРОСМОТР"));
-        ImGui.Dummy(new Vector2(1, 4));
+        MenuTheme.Spaced(ImGui.GetWindowDrawList(), T("PREVIEW", "ПРЕДПРОСМОТР"), ImGui.GetCursorScreenPos(), MenuTheme.TextDim);
+        ImGui.Dummy(new Vector2(1, ImGui.GetTextLineHeight() + 18));
 
         PreviewCaption(T("Drop alert", "Уведомление о дропе"));
         DrawAlertPreview(width);
@@ -33,18 +33,25 @@ public partial class Main
         PreviewCaption(T("Price colour by value", "Цвет цены по величине"));
         DrawLevelsPreview(width);
 
-        ImGui.Dummy(new Vector2(1, 6));
-        ImGui.PushTextWrapPos(0);
-        MenuColoredText(MenuFaintColor, T(
+        // the hint in a dashed box, as in the other i16xaNe plugins
+        ImGui.Dummy(new Vector2(1, 10));
+        var hint = T(
             "The example follows the settings at once. The real alert can be shown on the screen from the Alerts page.",
-            "Пример меняется сразу вместе с настройками. Настоящее уведомление можно показать на экране в разделе «Уведомления»."));
-        ImGui.PopTextWrapPos();
+            "Пример меняется сразу вместе с настройками. Настоящее уведомление можно показать на экране в разделе «Уведомления».");
+        var lines = MenuTheme.Wrap(hint, width - 32);
+        var line = ImGui.GetTextLineHeightWithSpacing();
+        var min = ImGui.GetCursorScreenPos();
+        var max = min + new Vector2(width, lines.Length * line + 26);
+        var dl = ImGui.GetWindowDrawList();
+        MenuTheme.DashedRect(dl, min, max, MenuTheme.SegmentBorder);
+        for (var i = 0; i < lines.Length; i++) dl.AddText(min + new Vector2(16, 13 + i * line), MenuTheme.U32(MenuTheme.TextDim), lines[i]);
+        ImGui.Dummy(max - min + new Vector2(0, 4));
     }
 
     private static void PreviewCaption(string text)
     {
-        ImGui.Dummy(new Vector2(1, 2));
-        MenuColoredText(MenuFaintColor, text);
+        ImGui.Dummy(new Vector2(1, 4));
+        MenuColoredText(MenuTheme.TextDim, text);
     }
 
     private double PreviewDivine => _divineValue > 0 ? _divineValue : 200;
@@ -194,7 +201,7 @@ public partial class Main
             drawList.PushClipRect(origin, origin + new Vector2(width, boxHeight), true);
             PvAlert(drawList, at, alerts.Style.Value, scale, look, true);
             // switched off: shown dimmed
-            drawList.AddRectFilled(origin, origin + new Vector2(width, boxHeight), ToU32(Alpha(MenuPreviewColor, 0.7f)));
+            drawList.AddRectFilled(origin, origin + new Vector2(width, boxHeight), MenuTheme.U32(MenuTheme.Alpha(MenuTheme.PreviewBg, 0.7f)));
             drawList.PopClipRect();
         }
         else
