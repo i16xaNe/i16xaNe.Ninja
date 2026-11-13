@@ -1,5 +1,5 @@
 using ExileCore.Shared.Helpers;
-using ImGuiNET;
+using Hexa.NET.ImGui;
 using i16xaNe.Ninja.Settings;
 using System;
 using System.Collections.Generic;
@@ -132,13 +132,13 @@ public partial class Main
         UpdateSoundConversion();
     }
 
-    /// <summary>Whether the ExileApi font was built with Cyrillic glyphs. Without them Russian text is a row of question marks.</summary>
-    private bool FontHasCyrillic()
+    /// <summary>Whether the ExileApi font has Cyrillic glyphs. Without them Russian text is a row of question marks.</summary>
+    private static bool FontHasCyrillic()
     {
         try
         {
-            var glyphRange = GameController.Settings.CoreSettings.FontSettings.FontGlyphRange.Value;
-            return glyphRange?.Contains("Cyrillic", StringComparison.OrdinalIgnoreCase) == true;
+            // ImGui 1.92 loads glyphs on demand, so the font file itself decides; 'Ж' stands for the whole alphabet
+            return ImGui.GetFont().IsGlyphInFont('Ж');
         }
         catch
         {
@@ -680,7 +680,7 @@ public partial class Main
                 if (icon.Ready)
                 {
                     var half = mark / 2f;
-                    drawList.AddImage(icon.TextureId, c - new Vector2(half), c + new Vector2(half));
+                    drawList.AddImage(icon.Texture, c - new Vector2(half), c + new Vector2(half));
                 }
                 else
                 {

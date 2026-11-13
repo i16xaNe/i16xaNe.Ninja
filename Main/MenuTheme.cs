@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
 using ExileCore.Shared.Nodes;
-using ImGuiNET;
+using Hexa.NET.ImGui;
 
 namespace i16xaNe.Ninja;
 
@@ -71,8 +71,7 @@ internal static class MenuTheme
     /// </summary>
     private static void LoadFromStyle()
     {
-        var colors = ImGui.GetStyle().Colors;
-        Vector4 C(ImGuiCol col) => colors[(int)col];
+        static Vector4 C(ImGuiCol col) => ImGui.GetStyle().Colors[(int)col];
 
         var window = C(ImGuiCol.WindowBg);
         Bg = Mix(Rgb(8, 8, 8), window, MathF.Max(window.W, 0.85f));
@@ -80,7 +79,7 @@ internal static class MenuTheme
         TextDim = Mix(Bg, C(ImGuiCol.TextDisabled), MathF.Max(C(ImGuiCol.TextDisabled).W, 0.8f));
         TextSoft = Mix(Text, Bg, 0.12f);
 
-        ImGuiCol[] candidates = [ImGuiCol.CheckMark, ImGuiCol.SliderGrab, ImGuiCol.ButtonActive, ImGuiCol.HeaderActive, ImGuiCol.TabActive, ImGuiCol.ButtonHovered];
+        ImGuiCol[] candidates = [ImGuiCol.CheckMark, ImGuiCol.SliderGrab, ImGuiCol.ButtonActive, ImGuiCol.HeaderActive, ImGuiCol.TabSelected, ImGuiCol.ButtonHovered];
         var accent = candidates.Select(C).OrderByDescending(Saturation).First();
         accent = Alpha(accent, 1f);
         // keep the accent readable on the background
@@ -163,9 +162,13 @@ internal static class MenuTheme
     public static void Text2(ImDrawListPtr dl, string text, Vector2 pos, float scale, Vector4 color, bool bold = false)
     {
         var size = ImGui.GetFontSize() * scale;
-        dl.AddText(ImGui.GetFont(), size, pos, U32(color), text);
-        if (bold) dl.AddText(ImGui.GetFont(), size, pos + new Vector2(0.6f, 0), U32(color), text);
+        AddText(dl, size, pos, U32(color), text);
+        if (bold) AddText(dl, size, pos + new Vector2(0.6f, 0), U32(color), text);
     }
+
+    /// <summary>Text in the current font at a size in pixels (Hexa.NET.ImGui takes the font only as a pointer).</summary>
+    public static unsafe void AddText(ImDrawListPtr dl, float size, Vector2 pos, uint color, string text) =>
+        dl.AddText(ImGui.GetFont().Handle, size, pos, color, text);
 
     public static Vector2 Measure(string text, float scale = 1f) => ImGui.CalcTextSize(text) * scale;
 
@@ -290,7 +293,7 @@ internal static class MenuTheme
         else
         {
             dl.AddRectFilled(pos, max, U32(ToggleOff), r);
-            dl.AddRect(pos, max, U32(hovered ? GoldDim : SegmentBorder), r, ImDrawFlags.None, 1f);
+            dl.AddRect(pos, max, U32(hovered ? GoldDim : SegmentBorder), r, 1f);
             dl.AddCircleFilled(new Vector2(pos.X + r, pos.Y + r), r - 5, U32(TextDim), 24);
         }
 
@@ -318,7 +321,7 @@ internal static class MenuTheme
             var on = i == selected;
             var max = pos + new Vector2(w, ControlHeight);
             dl.AddRectFilled(pos, max, U32(on ? SegmentOnBg : hovered ? SegmentHoverBg : SegmentBg), 2f);
-            dl.AddRect(pos, max, U32(on ? Gold : hovered ? GoldDim : SegmentBorder), 2f, ImDrawFlags.None, on ? 1.5f : 1f);
+            dl.AddRect(pos, max, U32(on ? Gold : hovered ? GoldDim : SegmentBorder), 2f, on ? 1.5f : 1f);
             var ts = ImGui.CalcTextSize(items[i]);
             dl.AddText(pos + new Vector2((w - ts.X) / 2, (ControlHeight - ts.Y) / 2), U32(on ? Gold : Text), items[i]);
             if (hovered && !on) ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);

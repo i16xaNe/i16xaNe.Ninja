@@ -1,6 +1,6 @@
 using ExileCore.Shared.Enums;
 using ExileCore.Shared.Nodes;
-using ImGuiNET;
+using Hexa.NET.ImGui;
 using i16xaNe.Ninja.Enums;
 using i16xaNe.Ninja.Settings;
 using System;
@@ -101,7 +101,7 @@ public partial class Main
             dl.AddLine(origin + new Vector2(SidebarWidth, 0), origin + new Vector2(SidebarWidth, height), MenuTheme.U32(MenuTheme.Frame));
             if (showPreview)
                 dl.AddLine(origin + new Vector2(width - PreviewWidth, 0), origin + new Vector2(width - PreviewWidth, height), MenuTheme.U32(MenuTheme.Frame));
-            dl.AddRect(origin, origin + new Vector2(width, height), MenuTheme.U32(MenuTheme.Frame), 0, ImDrawFlags.None, 1.5f);
+            dl.AddRect(origin, origin + new Vector2(width, height), MenuTheme.U32(MenuTheme.Frame), 0, 1.5f);
 
             ImGui.SetCursorScreenPos(origin);
             MenuChild("##ninjaSidebar", new Vector2(SidebarWidth, height), ImGuiChildFlags.None,
@@ -305,7 +305,7 @@ public partial class Main
         var max = min + size;
         var dl = ImGui.GetWindowDrawList();
         dl.AddRectFilled(min, max, MenuTheme.U32(selected ? MenuTheme.SegmentOnBg : MenuTheme.SegmentBg), 2f);
-        dl.AddRect(min, max, MenuTheme.U32(selected ? MenuTheme.Gold : hovered ? MenuTheme.GoldDim : MenuTheme.SegmentBorder), 2f, ImDrawFlags.None, selected ? 1.5f : 1f);
+        dl.AddRect(min, max, MenuTheme.U32(selected ? MenuTheme.Gold : hovered ? MenuTheme.GoldDim : MenuTheme.SegmentBorder), 2f, selected ? 1.5f : 1f);
 
         const float flagHeight = 12f;
         var flagMin = new Vector2(min.X + 9, min.Y + (size.Y - flagHeight) / 2);

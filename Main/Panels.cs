@@ -2,7 +2,7 @@ using ExileCore.PoEMemory;
 using ExileCore.PoEMemory.MemoryObjects;
 using ExileCore.Shared.Enums;
 using ExileCore.Shared.Helpers;
-using ImGuiNET;
+using Hexa.NET.ImGui;
 using i16xaNe.Ninja.Enums;
 using i16xaNe.Ninja.Settings;
 using System;

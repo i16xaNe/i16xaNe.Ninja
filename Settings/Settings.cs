@@ -216,6 +216,10 @@ public class StashValueSettings
     private static readonly StashPriceOverlayLayout AboveCell = new() { Vertical = PriceOverlayVertical.Top, Edge = PriceOverlayEdge.Outside };
     private static readonly StashPriceOverlayLayout InsideCell = new() { Vertical = PriceOverlayVertical.Bottom, Edge = PriceOverlayEdge.Inside };
 
+    // the divination card tab can be zoomed and scrolled, and ExileApi gives its cells where they would be without either:
+    // the strips would land beside the cards and on the interface, so they are off there unless switched on by hand
+    private static readonly StashPriceOverlayLayout Off = new() { Enabled = false, Vertical = PriceOverlayVertical.Bottom, Edge = PriceOverlayEdge.Inside };
+
     private readonly Dictionary<InventoryType, StashPriceOverlayLayout> _layoutByType = new();
 
     /// <summary>
@@ -229,7 +233,9 @@ public class StashValueSettings
 
         var layout = StashTabPriceOverlayPerType?.TryGetValue(type.ToString(), out var saved) == true && saved != null
             ? saved
-            : type is InventoryType.BlightStash or InventoryType.CurrencyStash or InventoryType.FragmentStash or InventoryType.DelveStash
+            : type == InventoryType.DivinationStash
+                ? Off
+                : type is InventoryType.BlightStash or InventoryType.CurrencyStash or InventoryType.FragmentStash or InventoryType.DelveStash
                 or InventoryType.DeliriumStash or InventoryType.UltimatumStash
                 ? AboveCell
                 : InsideCell;

@@ -25,6 +25,8 @@ public partial class Main
         public readonly string FileName = fileName;
         public readonly string Url = url;
         public IntPtr TextureId;
+        /// <summary>The texture as ImGui 1.92 draw lists take it (Hexa.NET.ImGui).</summary>
+        public Hexa.NET.ImGui.ImTextureRef Texture => new() { TexID = TextureId };
         public bool Ready;
         public bool Failed;
     }

@@ -1,7 +1,7 @@
 using ExileCore.PoEMemory.Components;
 using ExileCore.PoEMemory.MemoryObjects;
 using ExileCore.Shared.Enums;
-using ImGuiNET;
+using Hexa.NET.ImGui;
 using i16xaNe.Ninja.Settings;
 using System;
 using System.Collections.Generic;

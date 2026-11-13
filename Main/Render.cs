@@ -6,7 +6,7 @@ using ExileCore.PoEMemory.FilesInMemory;
 using ExileCore.Shared.Cache;
 using ExileCore.Shared.Enums;
 using ExileCore.Shared.Helpers;
-using ImGuiNET;
+using Hexa.NET.ImGui;
 using i16xaNe.Ninja.Enums;
 using i16xaNe.Ninja.Settings;
 using System;
@@ -312,11 +312,13 @@ public partial class Main
     private void DrawStashAndLeagueWindows()
     {
         StashPriceOverlayLayout layout;
+        RectangleF? area = null;
         if (StashPanel is { IsVisible: true })
         {
             VisibleStashValue();
             layout = Settings.StashValueSettings.GetPriceOverlayLayout(_stashTabType);
             if (!layout.Enabled) return;
+            area = VisibleTabArea();
         }
         else if (GetOpenLeagueWindow() is var (window, title, key))
         {
@@ -332,8 +334,21 @@ public partial class Main
         if (!StripsAllowed) return;
         foreach (var customItem in ItemsToDrawList)
         {
-            if (customItem.ItemType != ItemTypes.None) PriceBoxOverItem(customItem, null, layout);
+            if (customItem.ItemType != ItemTypes.None) PriceBoxOverItem(customItem, area, layout);
         }
+    }
+
+    /// <summary>
+    /// Where the items of the open stash tab are shown, with room for a strip above or below a cell at its edge. A strip that
+    /// would fall outside is not drawn: a cell scrolled out of a list can keep a place on the screen, over the stash's own
+    /// buttons and search box. Null when the tab does not tell its area.
+    /// </summary>
+    private RectangleF? VisibleTabArea()
+    {
+        var rect = StashPanel.VisibleStash?.GetClientRectCache ?? default;
+        if (rect.Width <= 0 || rect.Height <= 0) return null;
+        var room = StripHeight + 4;
+        return new RectangleF(rect.X - 2, rect.Y - room, rect.Width + 4, rect.Height + room * 2);
     }
 
     /// <summary>Price strips are on, and not hidden by a hovered item.</summary>
@@ -667,7 +682,7 @@ public partial class Main
         var downColor = ImGui.GetColorU32(sparklineSettings.DownTrendColor.Value.ToImgui());
 
         var chartMax = chartOrigin + new Vector2(chartWidth, chartHeight);
-        drawList.AddRect(chartOrigin, chartMax, axisColor, 0f, ImDrawFlags.None, axisThickness);
+        drawList.AddRect(chartOrigin, chartMax, axisColor, 0f, axisThickness);
 
         var innerMin = chartOrigin + new Vector2(chartPadding, chartPadding);
         var innerMax = chartMax - new Vector2(chartPadding, chartPadding);
@@ -1050,7 +1065,7 @@ public partial class Main
                             .ToList()
                         : [("No items in game's memory...\nYou may need to approach Rog and give him\na unique one for data to show up", 0, -1, 0)];
                     var sortSpecs = ImGui.TableGetSortSpecs();
-                    if (sortSpecs.SpecsCount > 0)
+                    if (!sortSpecs.IsNull && sortSpecs.SpecsCount > 0)
                     {
                         object SortSelector((string Name, double Cost, float Value, double ValuePerChaos) x) =>
                             sortSpecs.Specs.ColumnIndex switch
@@ -1212,7 +1227,6 @@ public partial class Main
         finally
         {
             // every Begin needs its End, even when drawing failed half way
-            ImGui.SetWindowFontScale(1);
             ImGui.End();
         }
     }
@@ -1277,16 +1291,14 @@ public partial class Main
 
                             void DrawOnItemLabel(float scale, string text, Color backgroundColor, Color textColor)
                             {
-                                ImGui.SetWindowFontScale(scale);
-                                var newTextSize = ImGui.CalcTextSize(text);
+                                var newTextSize = ImGui.CalcTextSize(text) * scale;
                                 var textPosition = box.Center.ToVector2Num() - newTextSize / 2;
                                 // cover the whole label, so the base type name does not peek out from behind the real name
                                 var rectMin = new Vector2(Math.Min(textPosition.X - 4, box.Left + 1), box.Top + 1);
                                 var rectMax = new Vector2(Math.Max(textPosition.X + newTextSize.X + 4, box.Right - 1), box.Bottom - 1);
                                 drawList.AddRectFilled(rectMin, rectMax, backgroundColor.ToImgui());
                                 drawList.AddRect(rectMin, rectMax, Alpha(textColor, 0.6f).ToImgui());
-                                drawList.AddText(textPosition, textColor.ToImgui(), text);
-                                ImGui.SetWindowFontScale(1);
+                                MenuTheme.AddText(drawList, ImGui.GetFontSize() * scale, textPosition, textColor.ToImgui(), text);
                             }
 
                             if (item.UniqueNameCandidates.Any())

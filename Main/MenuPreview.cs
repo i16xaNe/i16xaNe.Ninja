@@ -1,4 +1,4 @@
-using ImGuiNET;
+using Hexa.NET.ImGui;
 using i16xaNe.Ninja.Settings;
 using System;
 using System.Collections.Generic;
@@ -59,7 +59,7 @@ public partial class Main
     #region Drawing
 
     private static void PvText(ImDrawListPtr drawList, Vector2 position, string text, Color color, float scale) =>
-        drawList.AddText(ImGui.GetFont(), ImGui.GetFontSize() * scale, new Vector2(MathF.Round(position.X), MathF.Round(position.Y)), ToU32(color), text);
+        MenuTheme.AddText(drawList, ImGui.GetFontSize() * scale, new Vector2(MathF.Round(position.X), MathF.Round(position.Y)), ToU32(color), text);
 
     private static void PvFillVertical(ImDrawListPtr drawList, Vector2 min, Vector2 max, Color top, Color bottom) =>
         drawList.AddRectFilledMultiColor(min, max, ToU32(top), ToU32(top), ToU32(bottom), ToU32(bottom));
@@ -87,7 +87,7 @@ public partial class Main
         center = new Vector2(MathF.Round(center.X), MathF.Round(center.Y));
         if (icon.Ready)
         {
-            drawList.AddImage(icon.TextureId, center - new Vector2(half), center + new Vector2(half));
+            drawList.AddImage(icon.Texture, center - new Vector2(half), center + new Vector2(half));
         }
         else if (divine)
         {
@@ -487,7 +487,7 @@ public partial class Main
             for (var k = 1; k <= 4; k++)
             {
                 var grow = new Vector2(1f + k * 2f);
-                drawList.AddRect(labelMin - grow, labelMax + grow, ToU32(Alpha(gold, (0.95f - k * 0.2f) * (0.45f + 0.55f * pulse))), 0, ImDrawFlags.None, k == 1 ? 2 : 1);
+                drawList.AddRect(labelMin - grow, labelMax + grow, ToU32(Alpha(gold, (0.95f - k * 0.2f) * (0.45f + 0.55f * pulse))), 0, k == 1 ? 2 : 1);
             }
 
             var tip = new Vector2(MathF.Round((labelMin.X + labelMax.X) / 2f), MathF.Round(labelMin.Y - 6 - 3 * pulse));

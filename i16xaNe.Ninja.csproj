@@ -7,6 +7,8 @@
     <RootNamespace>i16xaNe.Ninja</RootNamespace>
     <UseWindowsForms>true</UseWindowsForms>
     <PlatformTarget>x64</PlatformTarget>
+    <!-- Hexa.NET.ImGui hands fonts over as pointers -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <DebugType>embedded</DebugType>
     <PathMap>$(MSBuildProjectDirectory)=$(MSBuildProjectName)</PathMap>
     <EmbedAllSources>true</EmbedAllSources>
@@ -28,9 +30,17 @@
       <HintPath>$(exapiPackage)\SixLabors.ImageSharp.dll</HintPath>
       <Private>False</Private>
     </Reference>
+    <!-- ExileApi 329.20 draws with Hexa.NET.ImGui; the very dlls of the HUD are used so the version always matches -->
+    <Reference Include="Hexa.NET.ImGui">
+      <HintPath>$(exapiPackage)\Hexa.NET.ImGui.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+    <Reference Include="HexaGen.Runtime">
+      <HintPath>$(exapiPackage)\HexaGen.Runtime.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Include="ImGui.NET" Version="1.90.0.1" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
     <PackageReference Include="SharpDX.Mathematics" Version="4.2.0" />
   </ItemGroup>
