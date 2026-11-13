@@ -216,10 +216,49 @@ public partial class Main
 
         dl.PushClipRect(new Vector2(o.X, bottom - 70), new Vector2(o.X + SidebarWidth - 14, bottom), true);
         dl.AddText(new Vector2(o.X + 28, bottom - 62), MenuTheme.U32(MenuTheme.TextDim), Settings.DataSourceSettings.EffectiveLeague ?? "");
-        dl.AddText(new Vector2(o.X + 28, bottom - 40), MenuTheme.U32(MenuTheme.TextDim), PriceStatus());
+        var statusPos = new Vector2(o.X + 28, bottom - 40);
+        if (_updating == 0 && CollectedData != null && _divineValue > 0) DrawDivineRate(dl, statusPos);
+        else dl.AddText(statusPos, MenuTheme.U32(MenuTheme.TextDim), PriceStatus());
         dl.PopClipRect();
         ImGui.SetCursorScreenPos(new Vector2(o.X, bottom - 2));
         ImGui.Dummy(new Vector2(1, 1));
+    }
+
+    /// <summary>
+    /// The price of a divine with the currency icons in front of the numbers, as in the panels: "[divine] 1 = [chaos] 854".
+    /// Hovering it gives the words.
+    /// </summary>
+    private void DrawDivineRate(ImDrawListPtr dl, Vector2 pos)
+    {
+        var st = Settings.StyleSettings;
+        var color = MenuTheme.U32(MenuTheme.TextDim);
+        var lineHeight = ImGui.GetTextLineHeight();
+        var mark = MathF.Round(Math.Min(MarkSizeFor(lineHeight), lineHeight + 4));
+        var centerY = pos.Y + lineHeight / 2f;
+        var x = pos.X;
+
+        void Icon(bool divine)
+        {
+            PvMark(dl, new Vector2(x + mark / 2f, centerY), mark, divine, divine ? st.ValuableTextColor.Value : st.SemiValuableTextColor.Value);
+            x += mark + 5;
+        }
+
+        void Text(string text)
+        {
+            dl.AddText(new Vector2(MathF.Round(x), pos.Y), color, text);
+            x += ImGui.CalcTextSize(text).X;
+        }
+
+        Icon(true);
+        Text("1");
+        Text("  =  ");
+        Icon(false);
+        Text(FormatCompact(_divineValue, 1));
+
+        if (ImGui.IsWindowHovered() && ImGui.IsMouseHoveringRect(pos - new Vector2(0, 3), new Vector2(x, pos.Y + lineHeight + 3)))
+        {
+            MenuTheme.Tip(PriceStatus());
+        }
     }
 
     private string PriceStatus()
