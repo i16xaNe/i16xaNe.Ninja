@@ -43,12 +43,7 @@ public partial class Main : BaseSettingsPlugin<Settings.Settings>
         };
         Settings.DataSourceSettings.SyncCurrentLeague.OnValueChanged += (_, _) => SyncCurrentLeague();
         CustomItem.InitCustomItem(this);
-        GameController.PluginBridge.SaveMethod("NinjaPrice.GetValue", (Entity e) =>
-        {
-            var customItem = new CustomItem(e, null);
-            GetValue(customItem);
-            return customItem.PriceData.MinChaosValue;
-        });
+        GameController.PluginBridge.SaveMethod("NinjaPrice.GetValue", (Entity e) => BridgeValue(e));
         GameController.PluginBridge.SaveMethod("NinjaPrice.GetBaseItemTypeValue", (BaseItemType baseItemType) =>
         {
             var customItem = new CustomItem(baseItemType);
@@ -57,29 +52,104 @@ public partial class Main : BaseSettingsPlugin<Settings.Settings>
         });
 
         ReloadSoundList();
+        RegisterHotkeys();
         // also built on every area change; here for a plugin loaded while already in an area
         Guarded("unique art mapping", () => UniqueArtMapping = GetUniqueArtMapping());
 
         return true;
     }
 
+    /// <summary>Prices asked for through the plugin bridge, by item entity: pickit like plugins ask for every item every tick.</summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<long, (long At, int Stack, object Data, double Value)> _bridgeValues = new();
+
+    /// <summary>The price of an item entity for another plugin. Kept two seconds, and read again at once when its stack changes.</summary>
+    private double BridgeValue(Entity entity)
+    {
+        if (entity is not { Address: not 0 }) return 0;
+        var now = Environment.TickCount64;
+        var data = CollectedData;
+        int stack;
+        try
+        {
+            stack = entity.TryGetComponent<ExileCore.PoEMemory.Components.Stack>(out var s) ? s.Size : 1;
+        }
+        catch
+        {
+            stack = 1;
+        }
+
+        if (_bridgeValues.TryGetValue(entity.Address, out var known) && now - known.At < 2000 && known.Stack == stack && ReferenceEquals(known.Data, data))
+        {
+            return known.Value;
+        }
+
+        var customItem = new CustomItem(entity, null);
+        GetValue(customItem);
+        var value = customItem.PriceData.MinChaosValue;
+        if (_bridgeValues.Count > 5000) _bridgeValues.Clear();
+        if (!customItem.ReadFailed) _bridgeValues[entity.Address] = (now, stack, data, value);
+        return value;
+    }
+
+    /// <summary>The menu's "save the mapping" button; its outcome is shown on screen, it used to say nothing either way.</summary>
     private void RebuildUniqueArtMappingBackup()
     {
-        var mapping = GetGameFileUniqueArtMapping();
-        if (mapping != null)
+        try
         {
-            File.WriteAllText(Path.Join(DirectoryFullName, CustomUniqueArtMappingPath), JsonConvert.SerializeObject(mapping, Formatting.Indented));
+            var mapping = GetGameFileUniqueArtMapping();
+            if (mapping is not { Count: > 0 })
+            {
+                LogError("i16xaNe.Ninja: the game files gave no unique art mapping (not loaded yet?), nothing was saved");
+                return;
+            }
+
+            var path = Path.Join(DirectoryFullName, CustomUniqueArtMappingPath);
+            File.WriteAllText(path, JsonConvert.SerializeObject(mapping, Formatting.Indented));
+            LogMessage($"i16xaNe.Ninja: {mapping.Count} art entries saved to {path}", 5);
+        }
+        catch (Exception ex)
+        {
+            LogError($"i16xaNe.Ninja: unable to save the unique art mapping: {ex.Message}");
         }
     }
 
     public override void AreaChange(AreaInstance area)
     {
         _inspectedItem = null;
-        ForgetPlayedDrops();
-        ResetDropAlerts();
-        DetectClientLanguage();
-        UniqueArtMapping = GetUniqueArtMapping();
-        SyncCurrentLeague();
+        // the game frees and reuses memory across a loading screen: items kept by address must not live on into the new area
+        _groundItemCache.Clear();
+        _groundReadFailedAt.Clear();
+        _spawnedItems.Clear();
+        _bridgeValues.Clear();
+        _openLeagueWindow = default;
+        _itemCache.Clear();
+        _windowItemCache.Clear();
+        _ultimatumEarnedCache.Clear();
+        _ultimatumEarnedInventory = default;
+        _ultimatumServerEarned = default;
+        _hoveredCache = default;
+        _heistArea = null;
+        _pickerChips = default;
+        ResetPickupForArea();
+        SwitchDropArea(area?.Hash ?? 0);
+        // each step on its own: one that fails (game files half loaded) must not skip the league sync after it
+        Guarded("client language", DetectClientLanguage);
+        // a name of its own: a failure at the start must not make this one skipped as the same part
+        Guarded("unique art mapping on area change", RefreshUniqueArtMapping);
+        Guarded("league sync", SyncCurrentLeague);
+    }
+
+    // the left button is never left pressed by a pickup cut short
+    public override void OnClose()
+    {
+        StopPickup(false);
+        base.OnClose();
+    }
+
+    public override void OnPluginDestroyForHotReload()
+    {
+        StopPickup(false);
+        base.OnPluginDestroyForHotReload();
     }
 
     private void SyncCurrentLeague()
@@ -104,6 +174,30 @@ public partial class Main : BaseSettingsPlugin<Settings.Settings>
                 }
             }
         }
+    }
+
+    /// <summary>What the unique art mapping was built from: it is built again only when one of these changes.</summary>
+    private (bool Ignore, int Uniques, int Visuals, string Excluded, bool LocalNames, DateTime CustomFile)? _artMappingKey;
+
+    /// <summary>
+    /// The mapping on an area change: joining the game's unique and art lists is not cheap, and they stay the same from one
+    /// area to the next. Built again when the game files, the settings, the client language or the custom file change.
+    /// </summary>
+    private void RefreshUniqueArtMapping()
+    {
+        var customFile = Path.Join(DirectoryFullName, CustomUniqueArtMappingPath);
+        // with the game files ignored (they may not be readable at all) they are not touched for the key either
+        var ignore = Settings.UniqueIdentificationSettings.IgnoreGameUniqueArtMapping.Value;
+        var key = (
+            ignore,
+            ignore ? 0 : ReadOrDefault(() => GameController.Files.UniqueItemDescriptions.EntriesList.Count),
+            ignore ? 0 : ReadOrDefault(() => GameController.Files.ItemVisualIdentities.EntriesList.Count),
+            string.Join('\n', Settings.UniqueIdentificationSettings.ExcludedUniques.Content.Select(x => x.Value)),
+            _clientUsesLocalNames,
+            File.Exists(customFile) ? File.GetLastWriteTimeUtc(customFile) : default);
+        if (_artMappingKey == key && UniqueArtMapping.Count > 0) return;
+        UniqueArtMapping = GetUniqueArtMapping();
+        _artMappingKey = key;
     }
 
     private Dictionary<string, List<string>> GetUniqueArtMapping()

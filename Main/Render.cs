@@ -36,6 +36,9 @@ public partial class Main
     private InventoryElement InventoryPanel;
     private Element HagglePanel;
 
+    /// <summary>Whether the stash and the inventory are open, read once a frame (each read walks the parents of the window).</summary>
+    private bool _stashPanelOpen, _inventoryOpen;
+
     /// <summary>The type of the open stash tab, read once a frame; null while the stash is closed.</summary>
     private InventoryType? _stashTabType;
 
@@ -45,7 +48,7 @@ public partial class Main
     private readonly CachedValue<List<ItemOnGround>> _slowGroundItems;
     private readonly CachedValue<List<ItemOnGround>> _groundItems;
     /// <summary>Ground entities (not the items inside them) whose drop was already handled in this area. Guarded by _dropAlertLock.</summary>
-    private readonly HashSet<uint> _soundPlayedTracker = [];
+    private HashSet<uint> _soundPlayedTracker = [];
 
     public Main()
     {
@@ -65,39 +68,103 @@ public partial class Main
     private CollectiveApiData _groundPricedWith;
 
     /// <summary>The priced item of every ground label seen lately, by (label, item entity): a label is read and priced once.</summary>
-    private readonly Dictionary<(long Label, long Entity), CustomItem> _groundItemCache = new();
+    /// <remarks>
+    /// Memory addresses are reused by the game (after a pickup, across a loading screen): the entity id of the label, unique
+    /// within an area, is part of the key, so a new drop on a recycled address never shows the old item's name and price.
+    /// </remarks>
+    private readonly Dictionary<(long Label, long Entity, uint Id), CustomItem> _groundItemCache = new();
+    private readonly Dictionary<(long Label, long Entity, uint Id), long> _groundReadFailedAt = new();
     private long _groundCachePrunedAt;
 
     /// <summary>The labels on the ground with their priced items. Runs once a frame.</summary>
     private List<ItemOnGround> GetItemsOnGround()
     {
         var now = Environment.TickCount64;
-        // new prices: every label is priced again
+        // new prices: every label is priced again, from the items already read (reading them all again from the game in one
+        // frame was a hitch at every price reload)
         if (!ReferenceEquals(_groundPricedWith, CollectedData))
         {
             _groundPricedWith = CollectedData;
-            _groundItemCache.Clear();
+            List<(long, long, uint)> untyped = null;
+            foreach (var (cacheKey, known) in _groundItemCache)
+            {
+                // a unique of an unusual base is typed by the price lists themselves: read before they were there, it is
+                // read again
+                if (known is { ItemType: ItemTypes.None, Rarity: ItemRarity.Unique })
+                {
+                    (untyped ??= []).Add(cacheKey);
+                    continue;
+                }
+
+                GetValue(known);
+                known.DropCheckedAt = 0;
+            }
+
+            untyped?.ForEach(x => _groundItemCache.Remove(x));
         }
 
         var result = new List<ItemOnGround>();
+        var unnamedCluster = false;
         foreach (var description in GameController.IngameState.IngameUi.ItemsOnGroundLabelElement.VisibleGroundItemLabels)
         {
-            if (description?.Entity is not { } labelEntity ||
-                !labelEntity.TryGetComponent<WorldItem>(out var worldItem) ||
-                worldItem.ItemEntity is not { IsValid: true } groundItemEntity)
+            if (description?.Entity is not { } labelEntity) continue;
+
+            // the label and its entity are the key: a label that is known costs no read of the item inside it, every frame
+            var key = (description.Label?.Address ?? 0, labelEntity.Address, labelEntity.Id);
+            var known = _groundItemCache.TryGetValue(key, out var customItem);
+            if (known && customItem is { ItemType: ItemTypes.ClusterJewel, ClusterJewelData: { Name: null } unread, Rereads: < 10 } &&
+                (unread.Index < 0 || unread.PassiveCount <= 0) && now - customItem.ReadAt > 1000)
             {
-                continue;
+                // a cluster jewel whose kind or passive count could not be read is read again once a second, ten times at
+                // most: right after the drop its stats may not be there yet. (A jewel of a kind not learned yet has its
+                // stats; it gets its name when the kind is learned, which reads every label again.) A read that fails keeps
+                // the item known so far, the label stays drawn
+                customItem.ReadAt = now;
+                customItem.Rereads++;
+                if (labelEntity.TryGetComponent<WorldItem>(out var again) && again.ItemEntity is { IsValid: true } againEntity &&
+                    new CustomItem(againEntity, description.Label) is { ReadFailed: false } reread)
+                {
+                    reread.ReadAt = now;
+                    reread.Rereads = customItem.Rereads;
+                    GetValue(reread);
+                    customItem = _groundItemCache[key] = reread;
+                }
             }
 
-            var key = (description.Label?.Address ?? 0, groundItemEntity.Address);
-            if (!_groundItemCache.TryGetValue(key, out var customItem))
+            if (!known)
             {
-                customItem = new CustomItem(groundItemEntity, description.Label);
+                if (_spawnedItems.TryRemove(labelEntity.Id, out var spawned) && spawned.World == labelEntity.Address)
+                {
+                    // read already when the drop appeared (the same ground entity: an id of the last area is not taken)
+                    customItem = spawned.Item;
+                    customItem.Element = description.Label;
+                }
+                else
+                {
+                    // a label whose item could not be read is tried again a few times a second, not every frame
+                    if (_groundReadFailedAt.TryGetValue(key, out var failedAt) && now - failedAt < 300) continue;
+                    if (!labelEntity.TryGetComponent<WorldItem>(out var worldItem) || worldItem.ItemEntity is not { IsValid: true } groundItemEntity)
+                    {
+                        _groundReadFailedAt[key] = now;
+                        continue;
+                    }
+
+                    customItem = new CustomItem(groundItemEntity, description.Label);
+                    if (customItem.ReadFailed)
+                    {
+                        // not drawn and not handed to the drop sound either: an unread item would be judged worthless for good
+                        _groundReadFailedAt[key] = now;
+                        continue;
+                    }
+                }
+
+                customItem.ReadAt = now;
                 GetValue(customItem);
-                // an item whose read failed is tried again next frame instead of staying unpriced for as long as its label lives
-                if (!customItem.ReadFailed) _groundItemCache[key] = customItem;
+                _groundItemCache[key] = customItem;
+                _groundReadFailedAt.Remove(key);
             }
 
+            if (customItem is { ItemType: ItemTypes.ClusterJewel, ClusterJewelData.Name: null }) unnamedCluster = true;
             customItem.SeenAt = now;
             result.Add(new ItemOnGround(customItem, GroundItemProcessingType.WorldItem, description.ClientRect, labelEntity));
         }
@@ -110,8 +177,14 @@ public partial class Main
             {
                 _groundItemCache.Remove(stale);
             }
+
+            foreach (var stale in _groundReadFailedAt.Where(x => now - x.Value > 3000).Select(x => x.Key).ToList())
+            {
+                _groundReadFailedAt.Remove(stale);
+            }
         }
 
+        _unnamedClusterOnGround = unnamedCluster;
         result.AddRange(_slowGroundItems.Value);
         // played sounds are kept for the whole area (keyed by the ground entity, see OnDropSeen),
         // so a drop that leaves the screen and comes back does not sound again
@@ -119,10 +192,18 @@ public partial class Main
     }
 
     /// <summary>Heist reward displays: read twice a second, and only while their prices are wanted.</summary>
+    /// <summary>Whether this area is a Heist (its world area id starts with Heist); null until asked in the area.</summary>
+    private bool? _heistArea;
+
+    private bool InHeistArea() =>
+        _heistArea ??= ReadOrDefault(() => GameController.Area.CurrentArea?.Area?.Id) is not { Length: > 0 } id ||
+                       id.Contains("Heist", StringComparison.OrdinalIgnoreCase);
+
     private List<ItemOnGround> GetItemsOnGroundSlow()
     {
         var result = new List<ItemOnGround>();
-        if (!Settings.GroundItemSettings.PriceHeistRewards || CollectedData == null) return result;
+        // reward displays stand only in Heists: everywhere else every label would be asked for one twice a second for nothing
+        if (!Settings.GroundItemSettings.PriceHeistRewards || CollectedData == null || !InHeistArea()) return result;
 
         foreach (var labelOnGround in GameController.IngameState.IngameUi.ItemsOnGroundLabelsVisible)
         {
@@ -152,13 +233,25 @@ public partial class Main
         }
 
         var ui = GameController.Game.IngameState.IngameUi;
-        StashPanel = (ui.StashElement, ui.GuildStashElement) switch
+        // the own stash, the guild stash, or the merchant's tabs (a StashElement too)
+        StashPanel = ui.StashElement;
+        if (StashPanel is not { IsVisible: true })
         {
-            ({ IsVisible: false }, { IsVisible: true, IsValid: true } gs) => gs,
-            var (s, _) => s
-        };
+            if (ui.GuildStashElement is { IsVisible: true, IsValid: true } guild) StashPanel = guild;
+            else if (ReadOrDefault(() => ui.OfflineMerchantPanel is { IsVisible: true, IsValid: true, VisibleStash: not null } m ? m : null) is { } merchant)
+                StashPanel = merchant;
+        }
         InventoryPanel = ui.InventoryPanel;
         HagglePanel = ui.HaggleWindow;
+
+        // read once a frame here, outside the guarded parts: a part that failed and is skipped for a moment must not leave
+        // them saying "open" with the window closed (the kept strips would be drawn over the world)
+        _stashPanelOpen = ReadOrDefault(() => StashPanel is { IsVisible: true });
+        _inventoryOpen = ReadOrDefault(() => InventoryPanel is { IsVisible: true });
+        _haggleOpen = ReadOrDefault(() => HagglePanel is { IsVisible: true });
+
+        // before the check for prices: a run still going when they are gone must be ended (and the button let go) here
+        Guarded("pickup", UpdatePickup);
 
         if (CollectedData == null)
         {
@@ -178,6 +271,7 @@ public partial class Main
         Guarded("stash items", GatherStashItems);
         Guarded("inventory items", GatherInventoryItems);
         Guarded("hovered item", GetHoveredItem);
+        Guarded("ground cluster names", LearnGroundClusterName);
         DrawGraphics();
     }
 
@@ -189,41 +283,177 @@ public partial class Main
         return true;
     }
 
+    /// <summary>The item list and the tab the shown items were picked from: they are picked again only when either changes.</summary>
+    private (List<CustomItem> Source, (long, int) Tab, bool Open) _itemsToDrawKey;
+
+    /// <summary>
+    /// The tab the stash showed last frame: its element, and the tab open inside it when it is a folder (the folder keeps
+    /// its element while another of its tabs is opened). Another one, even of the same type, is read at once.
+    /// </summary>
+    private (long Element, int Nested) _shownStashTab;
+
+    /// <summary>The cell rectangles of tabs that can be scrolled or zoomed are read every frame; every other grid keeps still.</summary>
+    private bool _liveCellRects;
+
+    /// <summary>Where the open tab is on screen, read with its items.</summary>
+    private RectangleF _visibleTabRect;
+
     /// <summary>The items of the open stash tab, or of the open league or vendor window, priced; and what of them is on screen.</summary>
     private void GatherStashItems()
     {
-        StashTabValue = 0;
-        ItemsToDrawList = [];
-        var tabType = _stashTabType = StashPanel is { IsVisible: true } ? StashPanel.VisibleStash?.InvType : null;
+        var stashOpen = _stashPanelOpen;
+        var visibleStash = stashOpen ? StashPanel.VisibleStash : null;
+        var tab = (visibleStash?.Address ?? 0, visibleStash != null ? ReadOrDefault(() => visibleStash.NestedVisibleInventoryIndex) ?? -1 : -1);
+        // the type of a tab does not change while it is open: read when another tab is opened, not every frame; read again
+        // while it could not be read (a tab half built), so a bad first read does not stay until the next tab
+        var tabType = _stashTabType = tab == _shownStashTab && _stashTabType is not (null or InventoryType.InvalidInventory)
+            ? _stashTabType
+            : visibleStash != null ? ReadOrDefault(() => (InventoryType?)visibleStash.InvType) : null;
+        var specialTab = IsSpecialStashTab(tabType);
+
+        // another tab, a tab inside a folder, or a sub tab switched inside this one (fragments, maps: the first shown cell
+        // hides): the items are read in this very frame, so the strips of the old tab are not drawn over the new one
+        var force = _forceItemRefresh;
+        _forceItemRefresh = false;
+        var first = FirstPricedShown();
+        if (tab != _shownStashTab)
+        {
+            _shownStashTab = tab;
+            force = true;
+            // the old strips go at once, even if reading the new tab fails this frame
+            ItemsToDrawList = [];
+            _itemsToDrawKey = default;
+            first = null;
+        }
+        else if (!specialTab && first is { Element: { } cell } && _viewCheckTimer.ElapsedMilliseconds >= 50)
+        {
+            // one cell is looked at twenty times a second, on a clock of its own (an item refresh period below that must not
+            // stop it): hidden (another sub tab), or moved (a grid that scrolls) means the view changed
+            _viewCheckTimer.Restart();
+            if (!ReadOrDefault(() => cell.IsVisible))
+            {
+                force = true;
+            }
+            else if (!_liveCellRects && first.CellRect.Width > 0)
+            {
+                var live = ReadOrDefault(() => cell.GetClientRect());
+                force = live.Width > 0 && (Math.Abs(live.X - first.CellRect.X) > 1 || Math.Abs(live.Y - first.CellRect.Y) > 1);
+            }
+        }
 
         // the item list feeds the tab total, the price strips and the league window totals, any one keeps it alive
-        if (ItemRefreshDue(_stashUpdateTimer) &&
+        var fullPass = false;
+        if ((force || ItemRefreshDue(_stashUpdateTimer)) &&
             (Settings.StashValueSettings.Show || Settings.PriceOverlaySettings.Show || Settings.LeagueSpecificSettings.ShowWindowTotals))
         {
-            var cells = tabType != null ? GetVisibleStashItems() : [];
-            if (cells.Count == 0) cells = LeagueWindowItems();
+            // nothing priced in view while priced items of the tab are hidden (an empty sub tab or map tier): there is no
+            // cell to watch, so every refresh asks them all whether they show; a switch to their sub tab is seen no other way
+            fullPass = force || stashOpen && first == null && HasHiddenPriced();
+            _stashUpdateTimer.Restart();
+            _visibleTabRect = visibleStash != null ? ReadOrDefault(() => visibleStash.GetClientRectCache) : default;
+            // a league or vendor window is read only with no stash tab open: an empty tab is just empty
+            var cells = tabType != null ? GetVisibleStashItems() : LeagueWindowItems();
             FormattedItemList = FormatItems(cells);
             GetValue(FormattedItemList);
+            LogStashTabOnce(visibleStash, tab, cells.Count);
         }
 
-        var specialTab = IsSpecialStashTab(tabType);
+        // which cells are shown is asked of the game (a walk up the parents of every cell): once per refresh of the items,
+        // not every frame, which in a full tab was thousands of reads a frame. Their rectangles are kept the same way
+        var key = (FormattedItemList, tab, stashOpen);
+        if (_itemsToDrawKey == key) return;
+        var sameView = _itemsToDrawKey.Tab == tab && _itemsToDrawKey.Open == stashOpen;
+        _itemsToDrawKey = key;
+        _liveCellRects = tabType == InventoryType.DivinationStash;
+        // an item that was looked at in the last pass keeps its answer: the view did not change (a change of the view forces a
+        // full pass), so only items new in their cell are asked. Tabs whose cells move or do not tell their visibility are
+        // always asked in full
+        var incremental = sameView && !fullPass && !_liveCellRects && !specialTab;
+        ItemsToDrawList = PickShown(FormattedItemList, incremental, _stashPass, specialTab, out StashTabValue, out _stashPass);
+    }
+
+    /// <summary>The items looked at in the last pass of the stash, and which of them were shown.</summary>
+    private (HashSet<CustomItem> Seen, HashSet<CustomItem> Shown) _stashPass = ([], []);
+
+    /// <summary>The clock of the look at one shown cell that tells a change of the view.</summary>
+    private readonly Stopwatch _viewCheckTimer = Stopwatch.StartNew();
+
+    /// <summary>The open tab holds priced items that are not shown (other sub tabs, map tiers).</summary>
+    private bool HasHiddenPriced()
+    {
         foreach (var item in FormattedItemList)
         {
-            if (item?.Element == null || item.Element.Address == 0) continue;
-            // Disregard non visible items as that usually means they aren't part of what we want to look at.
-            // Cells of some special tabs (Blight) do not report themselves visible: there the cell lying inside the open stash counts.
-            if (!item.Element.IsVisible && item.ItemType != ItemTypes.None && !(specialTab && LiesInsideStash(item.Element)))
-                continue;
-
-            StashTabValue += item.PriceData.MinChaosValue;
-            ItemsToDrawList.Add(item);
+            if (item is { ItemType: not ItemTypes.None } && !_stashPass.Shown.Contains(item)) return true;
         }
+
+        return false;
     }
+
+    /// <summary>The same for the inventory.</summary>
+    private (HashSet<CustomItem> Seen, HashSet<CustomItem> Shown) _inventoryPass = ([], []);
+
+    /// <summary>
+    /// The items of a grid that are on screen, with their cell rectangles, and their total. Asking a cell whether it is visible
+    /// and where it is walks all its parents, so with <paramref name="incremental"/> an item seen in the last pass keeps
+    /// its answer and only the items new in their cell are asked.
+    /// </summary>
+    private List<CustomItem> PickShown(List<CustomItem> items, bool incremental, (HashSet<CustomItem> Seen, HashSet<CustomItem> Shown) last,
+        bool specialTab, out double total, out (HashSet<CustomItem> Seen, HashSet<CustomItem> Shown) pass)
+    {
+        total = 0;
+        var now = Environment.TickCount64;
+        var shown = new List<CustomItem>(items.Count);
+        pass = (new HashSet<CustomItem>(items.Count), new HashSet<CustomItem>(items.Count));
+        foreach (var item in items)
+        {
+            if (item?.Element == null || item.Element.Address == 0) continue;
+            pass.Seen.Add(item);
+            bool visible;
+            // an item found hidden right after it was read is asked again for a second: a tab still being filled in
+            // reports its cells hidden for a moment, and the answer would otherwise stay for as long as the item is kept
+            if (incremental && last.Seen.Contains(item) && (last.Shown.Contains(item) || now - item.ReadAt > 1000))
+            {
+                visible = last.Shown.Contains(item);
+            }
+            else
+            {
+                // Disregard non visible items as that usually means they aren't part of what we want to look at.
+                // Cells of some special tabs (Blight) do not report themselves visible: there the cell lying inside the open
+                // stash counts. An item without a type is not drawn, it is kept for the panels as before
+                visible = item.ItemType == ItemTypes.None || ReadOrDefault(() => item.Element.IsVisible) || specialTab && LiesInsideStash(item.Element);
+                if (visible) item.CellRect = ReadOrDefault(() => item.Element.GetClientRect());
+            }
+
+            if (!visible) continue;
+            pass.Shown.Add(item);
+            total += item.PriceData.MinChaosValue;
+            shown.Add(item);
+        }
+
+        return shown;
+    }
+
+    /// <summary>
+    /// The cell of the first shown item that has a type: those are shown only when visible, so one turning hidden means the
+    /// view changed. (An item without a type is shown visible or not; sampling one would refresh every frame.)
+    /// </summary>
+    private CustomItem FirstPricedShown()
+    {
+        foreach (var item in ItemsToDrawList)
+        {
+            if (item.ItemType != ItemTypes.None) return item;
+        }
+
+        return null;
+    }
+
+    /// <summary>Set when a league or vendor window opens: its items are read in the next frame, not at the next refresh.</summary>
+    private bool _forceItemRefresh;
 
     /// <summary>The item cells of the open league or vendor window; the same window the summary panel is drawn for.</summary>
     private List<NormalInventoryItem> LeagueWindowItems()
     {
-        if (GetOpenLeagueWindow() is not var (_, _, key)) return [];
+        if (GetOpenLeagueWindow() is not var (window, _, key)) return [];
 
         var ui = GameController.Game.IngameState.IngameUi;
         IEnumerable<NormalInventoryItem> cells = key switch
@@ -232,20 +462,24 @@ public partial class Main
             "ritual" => ui.RitualWindow.Items,
             "kingsmarch" => ui.VillageRewardWindow.TabContainer?.VisibleStash?.VisibleInventoryItems,
             "mercenary" => ui.MercenaryEncounterWindow.Inventories?.Where(x => x?.VisibleInventoryItems != null).SelectMany(x => x.VisibleInventoryItems),
-            "vendor" => ui.PurchaseWindow.TabContainer?.VisibleStash is { IsVisible: true } stash ? stash.VisibleInventoryItems : null,
+            "vendor" => (window as PurchaseWindow)?.TabContainer?.VisibleStash is { IsVisible: true } stash ? stash.VisibleInventoryItems : null,
             _ => null,
         };
         return cells?.ToList() ?? [];
     }
 
+    /// <summary>The inventory item list the shown items were picked from.</summary>
+    private List<CustomItem> _inventoryDrawSource;
+
     private void GatherInventoryItems()
     {
-        InventoryTabValue = 0;
-        InventoryItemsToDrawList = [];
-        if (InventoryPanel is not { IsVisible: true }) return;
-        if (!Settings.InventoryValueSettings.Show)
+        if (!_inventoryOpen || !Settings.InventoryValueSettings.Show)
         {
-            FormattedInventoryItemList = [];
+            InventoryTabValue = 0;
+            if (InventoryItemsToDrawList.Count > 0) InventoryItemsToDrawList = [];
+            if (!Settings.InventoryValueSettings.Show) FormattedInventoryItemList = [];
+            _inventoryDrawSource = null;
+            _inventoryPass = ([], []);
             return;
         }
 
@@ -256,15 +490,21 @@ public partial class Main
             GetValue(FormattedInventoryItemList);
         }
 
-        foreach (var item in FormattedInventoryItemList)
+        // what is shown is picked once per refresh, not every frame; the inventory grid does not hide parts of itself while
+        // it is open, so only items new in their cell are asked where they are. One shown cell tells whether the grid moved
+        // (the game window resized, the interface scaled): then every cell is asked again
+        if (ReferenceEquals(_inventoryDrawSource, FormattedInventoryItemList)) return;
+        var moved = false;
+        if (InventoryItemsToDrawList.Find(x => x.CellRect.Width > 0) is { Element: { } cell } sample)
         {
-            if (item?.Element == null || item.Element.Address == 0) continue;
-            if (!item.Element.IsVisible && item.ItemType != ItemTypes.None)
-                continue; // Disregard non visible items as that usually means they aren't part of what we want to look at
-
-            InventoryTabValue += item.PriceData.MinChaosValue;
-            InventoryItemsToDrawList.Add(item);
+            var live = ReadOrDefault(() => cell.GetClientRect());
+            moved = live.Width > 0 && (Math.Abs(live.X - sample.CellRect.X) > 1 || Math.Abs(live.Y - sample.CellRect.Y) > 1 ||
+                                       Math.Abs(live.Width - sample.CellRect.Width) > 1);
         }
+
+        var incremental = _inventoryDrawSource != null && !moved;
+        _inventoryDrawSource = FormattedInventoryItemList;
+        InventoryItemsToDrawList = PickShown(FormattedInventoryItemList, incremental, _inventoryPass, false, out InventoryTabValue, out _inventoryPass);
     }
 
     private readonly Dictionary<string, long> _lastErrorLogged = new();
@@ -273,8 +513,18 @@ public partial class Main
     /// Runs one part of the overlay. A part that fails (the game UI changes under ExileApi, a window is half built)
     /// is logged at most once a minute and does not take the rest of the overlay down with it.
     /// </summary>
+    /// <summary>Parts that failed, and until when they are skipped: a part failing every frame threw an exception every frame.</summary>
+    private readonly Dictionary<string, long> _partFailedUntil = new();
+
     private void Guarded(string part, Action draw)
     {
+        if (_partFailedUntil.Count > 0 && _partFailedUntil.TryGetValue(part, out var until))
+        {
+            if (Environment.TickCount64 < until) return;
+            _partFailedUntil.Remove(part);
+        }
+
+        var started = Stopwatch.GetTimestamp();
         try
         {
             draw();
@@ -282,10 +532,39 @@ public partial class Main
         catch (Exception ex)
         {
             var now = Environment.TickCount64;
+            _partFailedUntil[part] = now + 250;
             if (_lastErrorLogged.TryGetValue(part, out var last) && now - last < 60000) return;
             _lastErrorLogged[part] = now;
             LogError($"i16xaNe.Ninja, {part}: {ex.GetType().Name}: {ex.Message}");
             if (Settings.DebugSettings.EnableDebugLogging) LogError(ex.ToString());
+        }
+        finally
+        {
+            if (Settings.DebugSettings.EnableDebugLogging) LogSlowPart(part, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+        }
+    }
+
+    private readonly Dictionary<string, long> _slowPartLoggedAt = new();
+
+    /// <summary>
+    /// With debug logging on, a part of the overlay that took more than a few milliseconds in a frame is written to
+    /// perf_debug.txt (once a second per part at most): what makes the game stutter can only be measured in the game.
+    /// </summary>
+    private void LogSlowPart(string part, double ms)
+    {
+        if (ms < 4) return;
+        var now = Environment.TickCount64;
+        if (_slowPartLoggedAt.TryGetValue(part, out var last) && now - last < 1000) return;
+        _slowPartLoggedAt[part] = now;
+        try
+        {
+            var area = ReadOrDefault(() => GameController.Area.CurrentArea?.Name);
+            System.IO.File.AppendAllText(System.IO.Path.Join(DirectoryFullName, "perf_debug.txt"),
+                $"{DateTime.Now:HH:mm:ss.fff} {part}: {ms:0.0} ms ({area}){Environment.NewLine}");
+        }
+        catch
+        {
+            // a diagnostic only
         }
     }
 
@@ -313,7 +592,7 @@ public partial class Main
     {
         StashPriceOverlayLayout layout;
         RectangleF? area = null;
-        if (StashPanel is { IsVisible: true })
+        if (_stashPanelOpen)
         {
             VisibleStashValue();
             layout = Settings.StashValueSettings.GetPriceOverlayLayout(_stashTabType);
@@ -332,9 +611,10 @@ public partial class Main
         }
 
         if (!StripsAllowed) return;
+        var keptRects = !_liveCellRects;
         foreach (var customItem in ItemsToDrawList)
         {
-            if (customItem.ItemType != ItemTypes.None) PriceBoxOverItem(customItem, area, layout);
+            if (customItem.ItemType != ItemTypes.None) PriceBoxOverItem(customItem, area, layout, keptRects);
         }
     }
 
@@ -345,7 +625,8 @@ public partial class Main
     /// </summary>
     private RectangleF? VisibleTabArea()
     {
-        var rect = StashPanel.VisibleStash?.GetClientRectCache ?? default;
+        // read with the items of the tab, not every frame
+        var rect = _visibleTabRect;
         if (rect.Width <= 0 || rect.Height <= 0) return null;
         var room = StripHeight + 4;
         return new RectangleF(rect.X - 2, rect.Y - room, rect.Width + 4, rect.Height + room * 2);
@@ -358,21 +639,34 @@ public partial class Main
     /// <summary>The height of a price strip: the setting, but never thinner than a line of text.</summary>
     private float StripHeight => Math.Max(Math.Abs(Settings.PriceOverlaySettings.BoxHeight.Value), MathF.Round(ImGui.GetTextLineHeight()) + 2);
 
-    private (List<CustomItem> Source, int Visible, int Count) _stashTopKey;
+    private (List<CustomItem> Shown, int Count) _stashTopKey;
     private List<CustomItem> _stashTop = [];
 
-    private readonly Dictionary<string, (long At, List<CustomItem> Items)> _windowItemCache = new();
+    private readonly Dictionary<string, (long At, long Used, List<CustomItem> Items)> _windowItemCache = new();
 
     /// <summary>
     /// The priced items of a window that is drawn every frame (trade, Expedition, reward choices). Reading an item from the game
-    /// and pricing it is not cheap, so a window is read again only as often as the stash: every item update period.
+    /// and pricing it is not cheap, so a window is read again only as often as the stash: every item update period. The cell
+    /// of each item is read with it (the windows keep still), so drawing costs no read of the game. A window not drawn for a
+    /// moment was closed: opened again (a new trade, the next floor) it is read at once, never shown with the last items.
     /// </summary>
     private List<CustomItem> CachedItems(string key, Func<List<CustomItem>> build)
     {
         var now = Environment.TickCount64;
-        if (_windowItemCache.TryGetValue(key, out var hit) && now - hit.At < Settings.DataSourceSettings.ItemUpdatePeriodMs.Value) return hit.Items;
+        if (_windowItemCache.TryGetValue(key, out var hit) && now - hit.Used < 100 &&
+            now - hit.At < Settings.DataSourceSettings.ItemUpdatePeriodMs.Value)
+        {
+            _windowItemCache[key] = hit with { Used = now };
+            return hit.Items;
+        }
+
         var items = build() ?? [];
-        _windowItemCache[key] = (now, items);
+        foreach (var item in items)
+        {
+            if (item?.Element != null) item.CellRect = ReadOrDefault(() => item.Element.GetClientRect());
+        }
+
+        _windowItemCache[key] = (now, now, items);
         return items;
     }
 
@@ -409,9 +703,18 @@ public partial class Main
 
         var key = type.Metadata ?? "";
         if (_typePriceCache.TryGetValue(key, out var known)) return known;
-        var item = new CustomItem(type);
-        GetValue(item);
-        return _typePriceCache[key] = (item.PriceData.MinChaosValue, IsDivineOrb(item));
+        try
+        {
+            var item = new CustomItem(type);
+            GetValue(item);
+            return _typePriceCache[key] = (item.PriceData.MinChaosValue, IsDivineOrb(item));
+        }
+        catch
+        {
+            // a type that cannot be read (no metadata) is kept as unpriced: thrown every frame, it would take the chips of
+            // every option after it down too
+            return _typePriceCache[key] = (0, false);
+        }
     }
 
     /// <summary>
@@ -419,55 +722,70 @@ public partial class Main
     /// </summary>
     private void DrawInventoryItemPrices()
     {
-        if (!Settings.InventoryValueSettings.Show || !Settings.InventoryValueSettings.ShowItemPrices || !StripsAllowed || InventoryPanel is not { IsVisible: true }) return;
+        if (!Settings.InventoryValueSettings.Show || !Settings.InventoryValueSettings.ShowItemPrices || !StripsAllowed || !_inventoryOpen) return;
 
         foreach (var customItem in InventoryItemsToDrawList)
         {
             if (customItem.ItemType == ItemTypes.None) continue;
-            PriceBoxOverItem(customItem, null, BottomInsideLayout);
+            PriceBoxOverItem(customItem, null, BottomInsideLayout, keptRect: true);
         }
     }
 
+    /// <summary>The priced options of the currency exchange picker on screen, read ten times a second, not every frame.</summary>
+    private (long Picker, long At, List<(RectangleF Rect, double Price, bool AllowDivines, int Owned)> Chips) _pickerChips;
+
     public void ProcessExchangeCurrencyPicker()
     {
-        if (GameController.IngameState.IngameUi.CurrencyExchangePanel?.CurrencyPicker is { IsValid: true, IsVisible: true } picker)
+        if (GameController.IngameState.IngameUi.CurrencyExchangePanel?.CurrencyPicker is not { IsValid: true, IsVisible: true } picker)
         {
+            _pickerChips = default;
+            return;
+        }
+
+        // every option is a few reads and its place a walk up its parents: the list is read again ten times a second
+        // (scrolling shows within that), and drawn from what was read every frame
+        var now = Environment.TickCount64;
+        if (_pickerChips.Chips == null || _pickerChips.Picker != picker.Address || now - _pickerChips.At > 100)
+        {
+            var chips = new List<(RectangleF, double, bool, int)>();
             var pickerRect = picker.OptionContainer.GetClientRectCache;
             var anyIntersect = false;
-            Element tooltip = null;
-            if (GameController.Game.IngameState.UIHover is { Address: not 0, IsValid: true } hover &&
-                hover.Tooltip is { IsValid: true, IsVisible: true } foundTooltip)
-            {
-                tooltip = foundTooltip;
-            }
-
             foreach (var currencyOption in picker.Options)
             {
                 var optionRect = currencyOption.GetClientRectCache;
                 if (pickerRect.Contains(optionRect.TopLeft))
                 {
                     anyIntersect = true;
-                    if (currencyOption.ItemType is { } itemType)
-                    {
-                        var (typePrice, divineOrb) = TypePrice(itemType);
-                        if (typePrice <= 0) continue;
-
-                        bool Covered(RectangleF chip) =>
-                            (HoveredItemTooltipRect?.Intersects(chip) ?? false) || (tooltip?.GetClientRectCache.Intersects(chip) ?? false);
-
-                        var allowDivines = !divineOrb;
-                        // the price of one at the top right of the option, the worth of what you own at the bottom right
-                        DrawPriceChip(new Vector2(optionRect.Right - 2, optionRect.Top + 2), true, false, null, typePrice, Covered, allowDivines);
-                        if (currencyOption.Owned is > 0 and var owned)
-                        {
-                            DrawPriceChip(new Vector2(optionRect.Right - 2, optionRect.Bottom - 2), true, true, _labels.Owned, typePrice * owned, Covered, allowDivines);
-                        }
-                    }
+                    if (currencyOption.ItemType is not { } itemType) continue;
+                    var (typePrice, divineOrb) = TypePrice(itemType);
+                    if (typePrice > 0) chips.Add((optionRect, typePrice, !divineOrb, currencyOption.Owned is > 0 and var owned ? owned : 0));
                 }
                 else if (anyIntersect)
                 {
                     break;
                 }
+            }
+
+            _pickerChips = (picker.Address, now, chips);
+        }
+
+        // what a chip must not cover, read once for the whole list: the hovered item's tooltip and the game's own one
+        RectangleF? gameTooltip = null;
+        if (GameController.Game.IngameState.UIHover is { Address: not 0, IsValid: true } hover &&
+            ItemTooltip(hover) is { IsValid: true, IsVisible: true } foundTooltip)
+        {
+            gameTooltip = foundTooltip.GetClientRectCache;
+        }
+
+        var hoveredTooltip = HoveredItemTooltipRect;
+        Func<RectangleF, bool> covered = chip => (hoveredTooltip?.Intersects(chip) ?? false) || (gameTooltip?.Intersects(chip) ?? false);
+        foreach (var (optionRect, typePrice, allowDivines, owned) in _pickerChips.Chips)
+        {
+            // the price of one at the top right of the option, the worth of what you own at the bottom right
+            DrawPriceChip(new Vector2(optionRect.Right - 2, optionRect.Top + 2), true, false, null, typePrice, covered, allowDivines);
+            if (owned > 0)
+            {
+                DrawPriceChip(new Vector2(optionRect.Right - 2, optionRect.Bottom - 2), true, true, _labels.Owned, typePrice * owned, covered, allowDivines);
             }
         }
     }
@@ -475,27 +793,60 @@ public partial class Main
     /// <summary>
     /// Price of an item in a league or vendor window: the same strip as in the stash, always at the bottom of the cell
     /// </summary>
-    private void DrawItemPriceInline(CustomItem customItem)
+    private void DrawItemPriceInline(CustomItem customItem, bool keptRect = false)
     {
         if (customItem.Element == null) return;
-        PriceBoxOverItem(customItem, null, BottomInsideLayout);
+        PriceBoxOverItem(customItem, null, BottomInsideLayout, keptRect);
     }
+
+    /// <summary>
+    /// The rows of the hovered item's tooltip, kept while the same item is hovered: the item is read again a few times a
+    /// second (a new object then), the rows are not rebuilt and reformatted every frame in between.
+    /// </summary>
+    private ((CustomItem Item, double Divine, StyleLabels Labels, bool Haggle) Key, (List<List<TooltipRow>> Sections, bool ShowChangeLine, double Price) Rows)
+        _tooltipRows;
 
     private void ProcessHoveredItem()
     {
         if (!Settings.HoveredItemSettings.Show) return;
         if (HoveredItem == null || HoveredItem.ItemType == ItemTypes.None) return;
+
+        var key = (HoveredItem, _divineValue, _labels, _haggleOpen);
+        if (_tooltipRows.Rows.Sections == null || _tooltipRows.Key != key) _tooltipRows = (key, BuildHoveredTooltip());
+        var (nonEmptySections, showChangeLine, priceInChaos) = _tooltipRows.Rows;
+        if (nonEmptySections.Count == 0 && !showChangeLine) return;
+
+        var hover = Settings.HoveredItemSettings;
+        if (hover.FixedPosition)
+        {
+            ImGui.SetNextWindowPos(new Vector2(hover.FixedX.Value, hover.FixedY.Value));
+        }
+        else if (hover.OffsetX.Value != 0 || hover.OffsetY.Value != 0)
+        {
+            // next to the cursor, shifted by the offsets; kept on the screen
+            var display = ImGui.GetIO().DisplaySize;
+            var position = ImGui.GetMousePos() + new Vector2(hover.OffsetX.Value, hover.OffsetY.Value);
+            position = Vector2.Clamp(position, Vector2.Zero, Vector2.Max(Vector2.Zero, display - new Vector2(120, 60)));
+            ImGui.SetNextWindowPos(position);
+        }
+
+        DrawPriceTooltip(nonEmptySections, priceInChaos, showChangeLine);
+    }
+
+    private (List<List<TooltipRow>> Sections, bool ShowChangeLine, double Price) BuildHoveredTooltip()
+    {
         var sections = new List<List<TooltipRow>> { new() };
         void AddSection() => sections.Add([]);
         void AddText(string text) => sections[^1].Add(new TooltipRow(TooltipRowKind.Text, text));
         void AddDivine(string text) => sections[^1].Add(new TooltipRow(TooltipRowKind.Price, _labels.Divine, text, true));
         void AddChaos(string text) => sections[^1].Add(new TooltipRow(TooltipRowKind.Price, _labels.Chaos, text));
 
-        // a caption with a price that switches to divines like everywhere else
+        // a caption with a price that switches to divines like everywhere else. Formatted without its sign, which is put in
+        // front: a big loss is shown in divines as a big profit is
         void AddPrice(string caption, double chaos, Color? color = null)
         {
-            var (number, inDivines) = FormatPrice(chaos);
-            var signed = color != null && chaos > 0 ? "+" : "";
+            var (number, inDivines) = FormatPrice(Math.Abs(chaos));
+            var signed = chaos < 0 ? "-" : color != null && chaos > 0 ? "+" : "";
             sections[^1].Add(new TooltipRow(TooltipRowKind.Price, caption, signed + number, inDivines, color));
         }
 
@@ -631,11 +982,14 @@ public partial class Main
                     + $"\nBaseName: {HoveredItem.BaseName}"
                     + $"\nItemType: {HoveredItem.ItemType}"
                     + $"\nMapType: {HoveredItem.MapInfo.MapType}"
-                    + $"\nDetailsId: {HoveredItem.PriceData.DetailsId}");
+                    + $"\nDetailsId: {HoveredItem.PriceData.DetailsId}"
+                    + (HoveredItem.ClusterJewelData is { } cluster
+                        ? $"\nCluster: {cluster.Name ?? "(no name read)"} | {cluster.PassiveCount} passives | ilvl {HoveredItem.ItemLevel}"
+                        : ""));
         }
 
         // artifact costs exist only at an Expedition vendor: no other tooltip is searched for one
-        if (Settings.LeagueSpecificSettings.ShowArtifactChaosPrices && HagglePanel is { IsVisible: true })
+        if (Settings.LeagueSpecificSettings.ShowArtifactChaosPrices && _haggleOpen)
         {
             if (TryGetArtifactPrice(HoveredItem, out var amount, out var artifactName))
             {
@@ -644,25 +998,7 @@ public partial class Main
             }
         }
 
-        var nonEmptySections = sections.Where(x => x.Count > 0).ToList();
-        if (nonEmptySections.Count > 0 || showChangeLine)
-        {
-            var hover = Settings.HoveredItemSettings;
-            if (hover.FixedPosition)
-            {
-                ImGui.SetNextWindowPos(new Vector2(hover.FixedX.Value, hover.FixedY.Value));
-            }
-            else if (hover.OffsetX.Value != 0 || hover.OffsetY.Value != 0)
-            {
-                // next to the cursor, shifted by the offsets; kept on the screen
-                var display = ImGui.GetIO().DisplaySize;
-                var position = ImGui.GetMousePos() + new Vector2(hover.OffsetX.Value, hover.OffsetY.Value);
-                position = Vector2.Clamp(position, Vector2.Zero, Vector2.Max(Vector2.Zero, display - new Vector2(120, 60)));
-                ImGui.SetNextWindowPos(position);
-            }
-
-            DrawPriceTooltip(nonEmptySections, priceInChaos, showChangeLine);
-        }
+        return (sections.Where(x => x.Count > 0).ToList(), showChangeLine, priceInChaos);
     }
 
     private static void DrawInlineSparkline(List<float?> sparklinePoints, HoveredItemSparklineSettings sparklineSettings)
@@ -739,16 +1075,27 @@ public partial class Main
         }
     }
 
+    private (long At, bool Open) _chatOpen;
+
+    /// <summary>Whether the chat is open, read ten times a second (a walk up the parents of the chat panel).</summary>
+    private bool ChatOpen()
+    {
+        var now = Environment.TickCount64;
+        if (now - _chatOpen.At >= 100) _chatOpen = (now, ReadOrDefault(() => GameController.Game.IngameState.IngameUi.ChatTitlePanel is { IsVisible: true }));
+        return _chatOpen.Open;
+    }
+
     private void VisibleStashValue()
     {
         if (!Settings.StashValueSettings.Show ||
-            StashPanel is not { IsVisible: true } ||
-            !Settings.StashValueSettings.IgnoreChatPanel && GameController.Game.IngameState.IngameUi.ChatTitlePanel.IsVisible) return;
+            !_stashPanelOpen ||
+            !Settings.StashValueSettings.IgnoreChatPanel && ChatOpen()) return;
 
         var pos = new Vector2(Settings.StashValueSettings.PositionX.Value, Settings.StashValueSettings.PositionY.Value);
         var count = Settings.StashValueSettings.TopValuedItemCount.Value;
-        // grouping and sorting the whole tab is redone only when the item list or the count changes, not every frame
-        var key = (FormattedItemList, ItemsToDrawList.Count, count);
+        // grouping and sorting the whole tab is redone only when the shown items or the count change, not every frame
+        // (by the list itself: a tab of as many items as the last one is another tab all the same)
+        var key = (ItemsToDrawList, count);
         if (!_stashTopKey.Equals(key))
         {
             _stashTopKey = key;
@@ -780,7 +1127,7 @@ public partial class Main
 
     private void VisibleInventoryValue()
     {
-        if (!Settings.InventoryValueSettings.Show.Value || InventoryPanel is not { IsVisible: true }) return;
+        if (!Settings.InventoryValueSettings.Show.Value || !_inventoryOpen) return;
 
         // fixed position: PositionX/Y is the top left corner, as before
         var anchor = new Vector2(Settings.InventoryValueSettings.PositionX.Value, Settings.InventoryValueSettings.PositionY.Value);
@@ -803,7 +1150,11 @@ public partial class Main
     /// <summary>The strip of a reward choice: above the item, outside its cell.</summary>
     private static readonly StashPriceOverlayLayout AboveItemLayout = new();
 
-    private void PriceBoxOverItem(CustomItem item, RectangleF? containerBox, StashPriceOverlayLayout layout = null)
+    /// <param name="keptRect">
+    /// The item lies in a grid that keeps still (stash tab, inventory, league window): the cell rectangle read when the
+    /// shown items were picked is used instead of asking the game again for every strip every frame
+    /// </param>
+    private void PriceBoxOverItem(CustomItem item, RectangleF? containerBox, StashPriceOverlayLayout layout = null, bool keptRect = false)
     {
         var itemValue = item.PriceData.MinChaosValue;
 
@@ -812,7 +1163,9 @@ public partial class Main
 
         layout ??= AboveItemLayout;
 
-        var box = item.Element.GetClientRect();
+        var box = keptRect && item.CellRect.Width > 0 ? item.CellRect : item.Element.GetClientRect();
+        // on whole pixels: the game scales its interface, and a strip or frame on a fraction of a pixel has blurred edges
+        box = new RectangleF(MathF.Round(box.X), MathF.Round(box.Y), MathF.Round(box.Width), MathF.Round(box.Height));
         var h = StripHeight;
 
         const float gap = 2f;
@@ -821,8 +1174,9 @@ public partial class Main
             (PriceOverlayVertical.Top, PriceOverlayEdge.Outside) => box.Top - gap - h,
             (PriceOverlayVertical.Top, PriceOverlayEdge.Inside) => box.Top + gap,
             (PriceOverlayVertical.Bottom, PriceOverlayEdge.Outside) => box.Bottom + gap,
-            (PriceOverlayVertical.Bottom, PriceOverlayEdge.Inside) => box.Bottom - gap - h,
-            _ => throw new ArgumentOutOfRangeException(nameof(layout), $"{layout.Vertical}, {layout.Edge}", "Unexpected price overlay layout.")
+            // a layout of a hand edited config that is no known one: inside at the bottom, instead of an exception for every
+            // strip of every frame that took all the strips down
+            _ => box.Bottom - gap - h,
         };
 
         var drawBox = new RectangleF(box.X, barTopY, box.Width, h);
@@ -842,32 +1196,60 @@ public partial class Main
         DrawPriceStrip(box, drawBox, layout, tierValue, itemValue, textColor, !IsDivineOrb(item));
     }
 
+    /// <summary>Starts a program (the browser, the explorer); a failure is logged instead of breaking the ImGui frame around it.</summary>
+    private void StartProcess(ProcessStartInfo info)
+    {
+        try
+        {
+            Process.Start(info);
+        }
+        catch (Exception ex)
+        {
+            LogError($"i16xaNe.Ninja: unable to start {info.FileName}: {ex.Message}");
+        }
+    }
+
     private void PriceBoxOverItemHaggle(CustomItem item)
     {
         if (item.PriceData.ItemBasePrices.Count == 0)
             return;
 
-        var box = item.Element.GetClientRect();
+        var box = item.CellRect.Width > 0 ? item.CellRect : item.Element.GetClientRectCache;
         var drawBox = new RectangleF(box.X, box.Y + 2, box.Width, StripHeight);
+        // like everywhere else, the game's tooltip of a hovered item is not covered
+        if (drawBox.Intersects(HoveredItemTooltipRect ?? default)) return;
         var bestBasePrice = item.PriceData.ItemBasePrices.Max();
         DrawPriceStrip(box, drawBox, TopInsideLayout, bestBasePrice, bestBasePrice);
         if (Settings.DebugSettings.EnableDebugLogging)
             Graphics.DrawText(string.Join(",", item.PriceData.ItemBasePrices), new Vector2(drawBox.Center.X, drawBox.Bottom), Settings.StyleSettings.NormalTextColor, FontAlign.Center);
     }
 
+    /// <summary>Whether the Expedition vendor window is open, read once a frame.</summary>
+    private bool _haggleOpen;
+
+    /// <summary>The kind of the Expedition vendor, from the title of its window, read twice a second.</summary>
+    private (long Panel, long At, string Vendor) _haggleVendor;
+
     private void ProcessExpeditionWindow()
     {
-        if (HagglePanel is not { IsVisible: true })
+        if (!_haggleOpen)
         {
             // the cells are reused for the next vendor's stock
-            _artifactCostCache.Clear();
+            if (_artifactCostCache.Count > 0) _artifactCostCache.Clear();
+            _haggleVendor = default;
             return;
         }
 
         if (!Settings.LeagueSpecificSettings.ShowExpeditionVendorOverlay) return;
 
         // the kind of vendor is read from the title of the window (English clients only)
-        var vendor = HagglePanel.GetChildFromIndices(6, 2, 0)?.Text;
+        var now = Environment.TickCount64;
+        if (_haggleVendor.Panel != HagglePanel.Address || now - _haggleVendor.At > 500)
+        {
+            _haggleVendor = (HagglePanel.Address, now, HagglePanel.GetChildFromIndices(6, 2, 0)?.Text);
+        }
+
+        var vendor = _haggleVendor.Vendor;
 
         IEnumerable<NormalInventoryItem> ReadItems() =>
             HagglePanel.GetChildFromIndices(8, 1, 0, 0)?.GetChildrenAs<NormalInventoryItem>().Skip(1).ToList();
@@ -884,7 +1266,7 @@ public partial class Main
             var tooltipRect = HoveredItemTooltipRect ?? default;
             foreach (var customItem in CachedPricedItems("expedition:haggle", ReadItems))
             {
-                var box = customItem.Element.GetClientRectCache;
+                var box = customItem.CellRect.Width > 0 ? customItem.CellRect : customItem.Element.GetClientRectCache;
                 if (tooltipRect.Intersects(box))
                 {
                     continue;
@@ -893,7 +1275,7 @@ public partial class Main
                 if (customItem.PriceData.MinChaosValue > 0)
                 {
                     // at the top of the cell: the artifact price below sits in the bottom left corner
-                    PriceBoxOverItem(customItem, null, TopInsideLayout);
+                    PriceBoxOverItem(customItem, null, TopInsideLayout, keptRect: true);
                 }
 
                 if (Settings.LeagueSpecificSettings.ShowArtifactChaosPrices && TryGetArtifactPrice(customItem, out var amount, out var artifactName) &&
@@ -953,7 +1335,7 @@ public partial class Main
                 .ToList());
             foreach (var reward in rewards)
             {
-                PriceBoxOverItem(reward, null);
+                PriceBoxOverItem(reward, null, keptRect: true);
             }
         }
     }
@@ -1005,13 +1387,14 @@ public partial class Main
     private void EnsureDisenchantPrices()
     {
         if (ReferenceEquals(_disenchantPricesData, CollectedData)) return;
-        _disenchantPricesData = CollectedData;
 
         static string Clean(string name) => name.Replace('\x2019', '\x27');
-        var priced = (CollectedData.UniqueArmours.Lines ?? []).Select(x => (x.Name, x.ChaosValue))
-            .Concat((CollectedData.UniqueWeapons.Lines ?? []).Select(x => (x.Name, x.ChaosValue)))
-            .Concat((CollectedData.UniqueAccessories.Lines ?? []).Select(x => (x.Name, x.ChaosValue)))
-            .Where(x => x.Name != null);
+        // a foil copy is never what is disenchanted
+        var priced = (CollectedData.UniqueArmours.Lines ?? [])
+            .Concat(CollectedData.UniqueWeapons.Lines ?? [])
+            .Concat(CollectedData.UniqueAccessories.Lines ?? [])
+            .Where(x => x is { IsFoil: false, Name: not null })
+            .Select(x => (x.Name, x.ChaosValue));
         // one entry per name over all three lists: the same name in two lists no longer breaks the table
         _disenchantUniquePrices = priced
             .GroupBy(x => Clean(x.Name))
@@ -1022,6 +1405,53 @@ public partial class Main
             .Where(x => x != null)
             .Select(Clean)
             .ToHashSet();
+        // marked only once built: a build that failed half way is tried again, not left empty until the next price load
+        _disenchantPricesData = CollectedData;
+    }
+
+    private readonly record struct DisenchantRow(string Name, double Cost, float Value, double ValuePerChaos, string CostText, string ValueText, string PerChaosText);
+
+    private (List<(string UniqueName, float Value)> Data, Dictionary<string, double> Prices, string Filter, float Min, float Max, int Column,
+        ImGuiSortDirection Direction) _disenchantRowsKey;
+    private List<DisenchantRow> _disenchantRows = [];
+
+    /// <summary>The rows of the disenchant window: priced, filtered, sorted and formatted.</summary>
+    private List<DisenchantRow> BuildDisenchantRows(List<(string UniqueName, float Value)> data, int column, ImGuiSortDirection direction)
+    {
+        var uniquePrices = _disenchantUniquePrices;
+        var excludedUniques = _disenchantExcluded;
+        var all = data.ExceptBy(excludedUniques, x => x.UniqueName)
+            .Select(x =>
+            {
+                var cost = uniquePrices.GetValueOrDefault(x.UniqueName);
+                var value = x.Value * 2500;
+                var perChaos = uniquePrices.TryGetValue(x.UniqueName, out var price) ? value / Math.Max(1, price) : 0;
+                return (Name: x.UniqueName, Cost: cost, Value: value, PerChaos: perChaos);
+            })
+            .ToList();
+        if (all.Count == 0)
+        {
+            return [new DisenchantRow("No items in game's memory...\nYou may need to approach Rog and give him\na unique one for data to show up", 0, -1, 0, "", "", "")];
+        }
+
+        IEnumerable<(string Name, double Cost, float Value, double PerChaos)> rows = all
+            .Where(x => string.IsNullOrEmpty(_disenchantFilter) || x.Name.Contains(_disenchantFilter, StringComparison.InvariantCultureIgnoreCase))
+            .Where(x => x.Value >= _minDisenchantValue)
+            .Where(x => x.Cost <= _maxDisenchantCost);
+        if (direction is ImGuiSortDirection.Ascending or ImGuiSortDirection.Descending)
+        {
+            var descending = direction == ImGuiSortDirection.Descending;
+            rows = column switch
+            {
+                0 => descending ? rows.OrderByDescending(x => x.Name, StringComparer.CurrentCulture) : rows.OrderBy(x => x.Name, StringComparer.CurrentCulture),
+                1 => descending ? rows.OrderByDescending(x => x.Cost) : rows.OrderBy(x => x.Cost),
+                2 => descending ? rows.OrderByDescending(x => x.Value) : rows.OrderBy(x => x.Value),
+                3 => descending ? rows.OrderByDescending(x => x.PerChaos) : rows.OrderBy(x => x.PerChaos),
+                _ => rows,
+            };
+        }
+
+        return rows.Select(x => new DisenchantRow(x.Name, x.Cost, x.Value, x.PerChaos, $"{x.Cost:0.##}", $"{x.Value:F0}", $"{x.PerChaos:F0}")).ToList();
     }
 
     private void DrawVillageUniqueWindow()
@@ -1041,53 +1471,32 @@ public partial class Main
                 ImGui.InputTextWithHint("##filter", "Filter", ref _disenchantFilter, 200);
                 if (ImGui.BeginTable("Unique disenchant values", 4, ImGuiTableFlags.Borders | ImGuiTableFlags.Sortable | ImGuiTableFlags.SizingFixedFit))
                 {
+                    // whatever fails inside (a game read, a price lookup), the table is closed before the window
+                    try
+                    {
                     ImGui.TableSetupColumn("Name (click to search on trade)");
                     ImGui.TableSetupColumn("Price");
                     ImGui.TableSetupColumn("Dust");
                     ImGui.TableSetupColumn("Dust/chaos", ImGuiTableColumnFlags.DefaultSort | ImGuiTableColumnFlags.PreferSortDescending);
                     ImGui.TableHeadersRow();
                     EnsureDisenchantPrices();
-                    var uniquePrices = _disenchantUniquePrices;
-                    var excludedUniques = _disenchantExcluded;
 
-                    var unfilteredItems = DisenchantData.ExceptBy(excludedUniques, x => x.UniqueName)
-                        .Select(x => (
-                            Name: x.UniqueName,
-                            Cost: uniquePrices.GetValueOrDefault(x.UniqueName),
-                            Value: x.Value * 2500,
-                            ValuePerChaos: uniquePrices.TryGetValue(x.UniqueName, out var price) ? x.Value * 2500 / Math.Max(1, price) : 0))
-                        .ToList();
-                    var items = unfilteredItems.Any()
-                        ? unfilteredItems
-                            .Where(x => string.IsNullOrEmpty(_disenchantFilter) || x.Name.Contains(_disenchantFilter, StringComparison.InvariantCultureIgnoreCase))
-                            .Where(x => x.Value >= _minDisenchantValue)
-                            .Where(x => x.Cost <= _maxDisenchantCost)
-                            .ToList()
-                        : [("No items in game's memory...\nYou may need to approach Rog and give him\na unique one for data to show up", 0, -1, 0)];
                     var sortSpecs = ImGui.TableGetSortSpecs();
-                    if (!sortSpecs.IsNull && sortSpecs.SpecsCount > 0)
-                    {
-                        object SortSelector((string Name, double Cost, float Value, double ValuePerChaos) x) =>
-                            sortSpecs.Specs.ColumnIndex switch
-                            {
-                                0 => x.Name,
-                                1 => x.Cost,
-                                2 => x.Value,
-                                3 => x.ValuePerChaos,
-                                _ => 0,
-                            };
+                    var sorted = !sortSpecs.IsNull && sortSpecs.SpecsCount > 0;
+                    var column = sorted ? (int)sortSpecs.Specs.ColumnIndex : -1;
+                    var direction = sorted ? sortSpecs.Specs.SortDirection : ImGuiSortDirection.None;
+                    var data = DisenchantData;
 
-                        if (sortSpecs.Specs.SortDirection == ImGuiSortDirection.Ascending)
-                        {
-                            items = items.OrderBy(SortSelector).ToList();
-                        }
-                        else if (sortSpecs.Specs.SortDirection == ImGuiSortDirection.Descending)
-                        {
-                            items = items.OrderByDescending(SortSelector).ToList();
-                        }
+                    // the rows are built, filtered, sorted and formatted only when one of their inputs changes,
+                    // not every frame for every unique the game knows
+                    var rowsKey = (data, _disenchantUniquePrices, _disenchantFilter, _minDisenchantValue, _maxDisenchantCost, column, direction);
+                    if (_disenchantRowsKey != rowsKey)
+                    {
+                        _disenchantRowsKey = rowsKey;
+                        _disenchantRows = BuildDisenchantRows(data, column, direction);
                     }
 
-                    foreach (var item in items)
+                    foreach (var item in _disenchantRows)
                     {
                         ImGui.TableNextRow();
                         ImGui.TableNextColumn();
@@ -1098,7 +1507,8 @@ public partial class Main
                         else if (ImGui.Selectable(item.Name))
                         {
                             var query = $$$"""{"query":{"status":{"option":"online"},"term":"{{{item.Name}}}","stats":[{"type":"and","filters":[]}]},"sort":{"price":"asc"}}""";
-                            Process.Start(new ProcessStartInfo(
+                            // inside an open table: a browser that cannot be started must not skip EndTable
+                            StartProcess(new ProcessStartInfo(
                                 $"https://www.pathofexile.com/trade/search/{Uri.EscapeDataString(Settings.DataSourceSettings.EffectiveLeague ?? "")}?q={WebUtility.UrlEncode(query)}")
                             {
                                 UseShellExecute = true
@@ -1106,14 +1516,17 @@ public partial class Main
                         }
 
                         ImGui.TableNextColumn();
-                        ImGui.TextUnformatted($"{item.Cost:0.##}");
+                        ImGui.TextUnformatted(item.CostText);
                         ImGui.TableNextColumn();
-                        ImGui.TextUnformatted($"{item.Value:F0}");
+                        ImGui.TextUnformatted(item.ValueText);
                         ImGui.TableNextColumn();
-                        ImGui.TextUnformatted($"{item.ValuePerChaos:F0}");
+                        ImGui.TextUnformatted(item.PerChaosText);
                     }
-
-                    ImGui.EndTable();
+                    }
+                    finally
+                    {
+                        ImGui.EndTable();
+                    }
                 }
             }
 
@@ -1171,7 +1584,7 @@ public partial class Main
 
         foreach (var offer in offers)
         {
-            PriceBoxOverItem(offer, null);
+            PriceBoxOverItem(offer, null, keptRect: true);
         }
     }
 
@@ -1205,7 +1618,7 @@ public partial class Main
                 .ToList());
             foreach (var reward in rewards)
             {
-                PriceBoxOverItem(reward, containerBounds);
+                PriceBoxOverItem(reward, containerBounds, keptRect: true);
             }
         }
     }
@@ -1231,16 +1644,31 @@ public partial class Main
         }
     }
 
+    private (long At, RectangleF Left, RectangleF Right) _sidePanels;
+
+    /// <summary>
+    /// Where the open left and right panels of the game are (stash, inventory, character...), empty when closed. Each is a new
+    /// element every time it is asked (its place a walk up its parents), so they are read ten times a second.
+    /// </summary>
+    private (RectangleF Left, RectangleF Right) SidePanelRects()
+    {
+        var now = Environment.TickCount64;
+        if (now - _sidePanels.At >= 100)
+        {
+            var ui = GameController.IngameState.IngameUi;
+            _sidePanels = (now,
+                ReadOrDefault(() => ui.OpenLeftPanel is { Address: not 0 } left ? left.GetClientRectCache : RectangleF.Empty),
+                ReadOrDefault(() => ui.OpenRightPanel is { Address: not 0 } right ? right.GetClientRectCache : RectangleF.Empty));
+        }
+
+        return (_sidePanels.Left, _sidePanels.Right);
+    }
+
     private void DrawItemsOnGround()
     {
         var drawList = ImGui.GetBackgroundDrawList();
         var tooltipRect = HoveredItemTooltipRect ?? default;
-        var leftPanelRect = GameController.IngameState.IngameUi.OpenLeftPanel.Address != 0
-                                ? GameController.IngameState.IngameUi.OpenLeftPanel.GetClientRectCache
-                                : RectangleF.Empty;
-        var rightPanelRect = GameController.IngameState.IngameUi.OpenRightPanel.Address != 0
-                                 ? GameController.IngameState.IngameUi.OpenRightPanel.GetClientRectCache
-                                 : RectangleF.Empty;
+        var (leftPanelRect, rightPanelRect) = SidePanelRects();
         var groundItems = _groundItems.Value;
         var bestDrop = FindBestDrop(groundItems);
         // every label on the screen: a price plaque goes to the side where it covers the least of them
@@ -1260,8 +1688,14 @@ public partial class Main
             {
                 case GroundItemProcessingType.WorldItem:
                 {
-                    // the same as when the drop appears in the game (EntityAdded): whichever sees it first plays the sound
-                    OnDropSeen(item, worldEntity);
+                    // the same as when the drop appears in the game (EntityAdded): whichever sees it first plays the sound.
+                    // Decided at once for a new label, then once a second (settings may change), not every frame
+                    var seenNow = Environment.TickCount64;
+                    if (seenNow - item.DropCheckedAt > 1000)
+                    {
+                        item.DropCheckedAt = seenNow;
+                        OnDropSeen(item, worldEntity);
+                    }
 
                     if (!tooltipRect.Intersects(box) && !leftPanelRect.Intersects(box) && !rightPanelRect.Intersects(box))
                     {
@@ -1418,7 +1852,7 @@ public partial class Main
             return null;
         }
 
-        var costElement = FindCostCaption(item.Element.AsObject<HoverItemIcon>()?.Tooltip, 15);
+        var costElement = FindCostCaption(ItemTooltip(item.Element), 15);
         if (costElement?.Parent == null ||
             costElement.Parent.ChildCount < 2 ||
             costElement.Parent.GetChildAtIndex(1) is not { ChildCount: >= 3 })

@@ -144,8 +144,12 @@ public partial class Main
             {
                 // no answer for the first few lists and none downloaded: poe.ninja cannot be reached, the saved copies are
                 // read at once instead of waiting for every other list to time out
-                var web = tryWebFirst && !(Volatile.Read(ref failed) >= ParallelLoads && Volatile.Read(ref downloaded) == 0);
-                if (await LoadData<T>(file, string.Format(url, Uri.EscapeDataString(league), type), league, web, x => set(newData, x)))
+                var unreachable = tryWebFirst && Volatile.Read(ref failed) >= ParallelLoads && Volatile.Read(ref downloaded) == 0;
+                var web = tryWebFirst && !unreachable;
+                // once poe.ninja is known to be unreachable, a list without a saved copy is not asked for either: each ask
+                // would wait out the whole timeout, and nothing is shown until every list is done
+                if (await LoadData<T>(file, string.Format(url, Uri.EscapeDataString(league), type), league, web, x => set(newData, x),
+                        webFallback: !unreachable))
                 {
                     Interlocked.Increment(ref downloaded);
                 }
@@ -211,12 +215,25 @@ public partial class Main
     /// fallback of the other. When both fail the empty default stays, so one missing list never stops the rest.
     /// </summary>
     /// <returns>True when the list came from poe.ninja</returns>
-    private async Task<bool> LoadData<T>(string fileName, string url, string league, bool tryWebFirst, Action<T> dataAction) where T : class
+    private async Task<bool> LoadData<T>(string fileName, string url, string league, bool tryWebFirst, Action<T> dataAction, bool webFallback = true)
+        where T : class
     {
         var backupFile = Path.Join(NinjaDirectory, league, fileName);
-        if (tryWebFirst && await LoadDataFromWeb(fileName, url, dataAction, backupFile)) return true;
+        if (tryWebFirst)
+        {
+            switch (await LoadDataFromWeb(fileName, url, dataAction, backupFile))
+            {
+                case WebResult.Loaded:
+                    return true;
+                case WebResult.EmptyKeptCopy:
+                    // poe.ninja was reached: counted as such, so a few empty lists never make it look unreachable
+                    await LoadDataFromBackup(fileName, dataAction, backupFile);
+                    return true;
+            }
+        }
+
         if (await LoadDataFromBackup(fileName, dataAction, backupFile)) return false;
-        return !tryWebFirst && await LoadDataFromWeb(fileName, url, dataAction, backupFile);
+        return !tryWebFirst && webFallback && await LoadDataFromWeb(fileName, url, dataAction, backupFile) != WebResult.Failed;
     }
 
     private async Task<bool> LoadDataFromBackup<T>(string fileName, Action<T> dataAction, string backupFile) where T : class
@@ -240,7 +257,23 @@ public partial class Main
         }
     }
 
-    private async Task<bool> LoadDataFromWeb<T>(string fileName, string url, Action<T> dataAction, string backupFile) where T : class
+    private enum WebResult
+    {
+        Failed,
+        Loaded,
+
+        /// <summary>poe.ninja answered with an empty list while a saved copy exists: the copy is used and kept.</summary>
+        EmptyKeptCopy,
+    }
+
+    private static bool IsEmptyOverview(object data) => data switch
+    {
+        CurrencyOverviewData.RootObject exchange => exchange.lines is not { Length: > 0 },
+        StashOverview stash => stash.Lines is not { Count: > 0 },
+        _ => false,
+    };
+
+    private async Task<WebResult> LoadDataFromWeb<T>(string fileName, string url, Action<T> dataAction, string backupFile) where T : class
     {
         string text;
         T data;
@@ -248,14 +281,17 @@ public partial class Main
         {
             text = await Utils.DownloadFromUrl(url);
             // an empty answer is a failed download: it must neither replace the prices nor the saved copy
-            if (JsonConvert.DeserializeObject<T>(text) is not { } parsed) return false;
+            if (JsonConvert.DeserializeObject<T>(text) is not { } parsed) return WebResult.Failed;
             data = parsed;
         }
         catch (Exception ex)
         {
             if (Settings.DebugSettings.EnableDebugLogging) LogError($"{fileName} fresh data download failed: {ex}");
-            return false;
+            return WebResult.Failed;
         }
+
+        // an empty list (poe.ninja having a bad moment, a league just started) does not wipe out a saved copy with prices
+        if (IsEmptyOverview(data) && File.Exists(backupFile)) return WebResult.EmptyKeptCopy;
 
         try
         {
@@ -271,6 +307,6 @@ public partial class Main
         }
 
         dataAction(data);
-        return true;
+        return WebResult.Loaded;
     }
 }

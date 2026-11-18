@@ -106,6 +106,27 @@ public partial class Main
 
     private StyleLabels _labels = StyleLabels.English;
 
+    /// <summary>
+    /// The text of a strip by its value, with its size: every strip of a tab formatted and measured its price every frame.
+    /// Dropped when the divine price, the price settings, the font or the language change (checked every two seconds).
+    /// </summary>
+    private readonly Dictionary<(double Value, bool AllowDivines), (string Text, bool InDivines, Vector2 Size)> _stripTexts = new();
+
+    /// <summary>The price segments of a ground plaque by its range, dropped like the strip texts.</summary>
+    private readonly Dictionary<(double Min, double Max, bool AllowDivines, bool Letters), List<PriceSegment>> _segmentCache = new();
+
+    private (string Text, bool InDivines, Vector2 Size) StripText(double value, bool allowDivines)
+    {
+        if (_stripTexts.TryGetValue((value, allowDivines), out var known)) return known;
+        if (_stripTexts.Count > 4096) _stripTexts.Clear();
+        var (text, inDivines) = FormatPrice(value, allowDivines);
+        text += CurrencyLetter(inDivines);
+        return _stripTexts[(value, allowDivines)] = (text, inDivines, Graphics.MeasureText(text));
+    }
+
+    /// <summary>What the kept price texts were formatted and measured with: they are dropped only when one of these changes.</summary>
+    private (double Divine, bool InDivines, float Switch, int Digits, string Mark, float FontSize, StyleLabels Labels) _styleKey;
+
     private void UpdateStyleFrameState()
     {
         if (_styleStateReady && _styleStateTimer.ElapsedMilliseconds < 2000) return;
@@ -122,6 +143,15 @@ public partial class Main
         }
 
         _labels = UseRussianCaptions() ? StyleLabels.Russian : StyleLabels.English;
+
+        // dropping them every two seconds formatted and measured every strip and plaque again in one frame
+        var st = Settings.StyleSettings;
+        var key = (_divineValue, st.ShowExpensiveInDivines.Value, st.DivineSwitchThreshold.Value, Settings.VisualPriceSettings.SignificantDigits.Value,
+            st.CurrencyMark.Value, ImGui.GetFontSize(), _labels);
+        if (key == _styleKey) return;
+        _styleKey = key;
+        _stripTexts.Clear();
+        _segmentCache.Clear();
     }
 
     /// <summary>Things that are checked every frame but are cheap until there is something to do.</summary>
@@ -400,9 +430,7 @@ public partial class Main
         }
 
         var textColor = textOverride ?? TierTextColor(tier);
-        var (text, inDivines) = FormatPrice(shownValue, allowDivines);
-        text += CurrencyLetter(inDivines);
-        var textSize = Graphics.MeasureText(text);
+        var (text, inDivines, textSize) = StripText(shownValue, allowDivines);
         // the icon must stay inside the strip
         var glyph = Math.Min(MarkSizeFor(textSize.Y), strip.Height - 2);
         const float gap = 3f;
@@ -551,7 +579,7 @@ public partial class Main
             PanelRow.Price(_labels.Chaos, chaosValue, PriceMode.Chaos, big: true),
         };
         if (_divineValue > 0) rows.Add(PanelRow.Price(_labels.Divine, chaosValue, PriceMode.Divine, big: true));
-        AddTopItems(rows, topValueItems.ToList());
+        AddTopItems(rows, topValueItems);
         DrawPanel(pos, PanelPlacement.TopLeft, rows, drawBackground, moveId: "stash");
     }
 
@@ -761,19 +789,33 @@ public partial class Main
     /// The price of an item as segments: one number, or "min - max" for an unidentified unique that can be one of several,
     /// each end with its own currency, so "1 chaos - 8 divine" reads with two icons instead of letters.
     /// </summary>
+    /// <remarks>The result is shared through a cache (ground plaques and drop alerts ask every frame): it is never changed.</remarks>
     private List<PriceSegment> PriceSegments(double minChaos, double maxChaos, bool allowDivines, bool letters)
     {
+        var key = (minChaos, maxChaos, allowDivines, letters);
+        if (_segmentCache.TryGetValue(key, out var known)) return known;
+        if (_segmentCache.Count > 2048) _segmentCache.Clear();
+
         PriceSegment Part(double chaos)
         {
             var (text, inDivines) = FormatPrice(chaos, allowDivines);
             return new PriceSegment(text + (letters ? inDivines ? DivineLetter : ChaosLetter : ""), inDivines);
         }
 
+        List<PriceSegment> segments;
         // nearly every item has one price: it is formatted once
-        if (maxChaos <= minChaos) return [Part(minChaos)];
-        var high = Part(maxChaos);
-        var low = Part(minChaos);
-        return low == high ? [high] : [low, new PriceSegment("-", null), high];
+        if (maxChaos <= minChaos)
+        {
+            segments = [Part(minChaos)];
+        }
+        else
+        {
+            var high = Part(maxChaos);
+            var low = Part(minChaos);
+            segments = low == high ? [high] : [low, new PriceSegment("-", null), high];
+        }
+
+        return _segmentCache[key] = segments;
     }
 
     /// <summary>Width of a segment line at the current text scale.</summary>
@@ -819,6 +861,10 @@ public partial class Main
     /// <returns>The plaque</returns>
     private RectangleF DrawGroundPrice(RectangleF label, double minChaos, double maxChaos, bool allowDivines = true, List<RectangleF> obstacles = null)
     {
+        // on whole pixels: the labels move with the camera on fractions of a pixel, and the plaque's frame was blurred.
+        // The label as given stays the one told apart from the others among the obstacles
+        var ownLabel = label;
+        label = new RectangleF(MathF.Round(label.X), MathF.Round(label.Y), MathF.Round(label.Width), MathF.Round(label.Height));
         var st = Settings.StyleSettings;
         var tier = GetPriceTier(Math.Max(minChaos, maxChaos));
         var textColor = TierTextColor(tier);
@@ -839,7 +885,7 @@ public partial class Main
             var width = MathF.Round(padX * 2 + SegmentsWidth(segments, mark, marks, markGap, partGap));
             var right = new RectangleF(label.Right - 1, label.Top, width, label.Height);
             var left = new RectangleF(label.Left - width + 1, label.Top, width, label.Height);
-            var plaque = PickFreeSide(right, left, label, obstacles);
+            var plaque = PickFreeSide(right, left, ownLabel, obstacles);
 
             if (tier == 4)
             {

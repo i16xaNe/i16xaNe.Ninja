@@ -28,7 +28,8 @@ public static class Extensions
 
         if (Math.Abs(number) < maxInvertValue)
         {
-            return $"1/{Math.Round((decimal)(1 / number), 1):#.#}";
+            // invariant like every other number: a Russian Windows wrote "1/2,5"
+            return "1/" + Math.Round((decimal)(1 / number), 1).ToString("#.#", CultureInfo.InvariantCulture);
         }
 
         decimals = Math.Clamp(decimals, 0, NumberFormats.Length - 1);

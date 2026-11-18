@@ -3,6 +3,7 @@ using ExileCore.PoEMemory.Elements.InventoryElements;
 using ExileCore.Shared.Enums;
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 
 namespace i16xaNe.Ninja;
@@ -52,6 +53,45 @@ public partial class Main
     }
 
     private (long Stash, long At, List<NormalInventoryItem> Cells) _walkedCells;
+
+    private readonly HashSet<(long, int)> _loggedStashTabs = [];
+
+    /// <summary>
+    /// With debug logging on, one line per tab into stash_debug.txt: how ExileApi hands out the tab. What tells whether a tab
+    /// type is drawn right (folders, scrolling views, the cell class) can only be seen in the game.
+    /// </summary>
+    private void LogStashTabOnce(ExileCore.PoEMemory.MemoryObjects.Inventory stash, (long, int) tab, int cellCount)
+    {
+        if (!Settings.DebugSettings.EnableDebugLogging || stash == null || _loggedStashTabs.Count >= 200 || !_loggedStashTabs.Add(tab)) return;
+        try
+        {
+            var first = cellCount > 0 ? FormattedItemList.FirstOrDefault(x => x?.Element != null)?.Element : null;
+            var scroll = "none";
+            var parent = first != null ? ReadOrDefault(() => first.Parent) : null;
+            for (var depth = 0; parent is { Address: not 0 } && depth < 10; depth++)
+            {
+                var current = parent;
+                if (ReadOrDefault(() => current.IsScrollable))
+                {
+                    scroll = $"depth {depth}, offset {ReadOrDefault(() => current.ScrollOffset)}, rect {ReadOrDefault(() => current.GetClientRectCache)}";
+                    break;
+                }
+
+                parent = ReadOrDefault(() => current.Parent);
+            }
+
+            var line = $"{DateTime.Now:HH:mm:ss} {ReadOrDefault(() => stash.InvType)}" +
+                       $" nested={ReadOrDefault(() => stash.IsNestedInventory)}/{ReadOrDefault(() => stash.NestedVisibleInventoryIndex)}" +
+                       $" cells={cellCount} cellClass={first?.GetType().Name ?? "-"}" +
+                       $" firstRect={(first != null ? ReadOrDefault(() => first.GetClientRect()).ToString() : "-")}" +
+                       $" tabRect={ReadOrDefault(() => stash.GetClientRectCache)} scroll={scroll}{Environment.NewLine}";
+            File.AppendAllText(Path.Join(DirectoryFullName, "stash_debug.txt"), line);
+        }
+        catch
+        {
+            // a diagnostic only
+        }
+    }
 
     /// <summary>Elements under <paramref name="root"/> that hold an item, visible or not.</summary>
     private static List<NormalInventoryItem> FindItemCells(Element root)

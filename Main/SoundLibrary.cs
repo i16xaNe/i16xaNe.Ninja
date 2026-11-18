@@ -181,6 +181,9 @@ public partial class Main
     private readonly Dictionary<string, (DateTime Written, string Error)> _conversionFailures = new(StringComparer.OrdinalIgnoreCase);
     private int _converting;
 
+    /// <summary>The file the converter works on right now. Guarded by _conversionLock.</summary>
+    private string _convertingSource;
+
     /// <summary>Set by the converter when it is done; the next frame reads the sound folders again.</summary>
     private volatile bool _soundsConverted;
 
@@ -218,6 +221,8 @@ public partial class Main
                 return null;
             }
 
+            // the file being converted right now is not queued again: a second conversion would overwrite a copy in use
+            if (string.Equals(_convertingSource, source, StringComparison.OrdinalIgnoreCase)) return null;
             _conversionQueue[source] = copy;
         }
 
@@ -240,6 +245,7 @@ public partial class Main
                         if (_conversionQueue.Count == 0) break;
                         (source, copy) = _conversionQueue.First();
                         _conversionQueue.Remove(source);
+                        _convertingSource = source;
                     }
 
                     var written = File.GetLastWriteTimeUtc(source);
@@ -252,6 +258,10 @@ public partial class Main
                     {
                         lock (_conversionLock) _conversionFailures[source] = (written, ex.Message);
                         LogError($"Unable to convert the sound {Path.GetFileName(source)}: {ex.Message}");
+                    }
+                    finally
+                    {
+                        lock (_conversionLock) _convertingSource = null;
                     }
                 }
             }

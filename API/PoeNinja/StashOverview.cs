@@ -33,6 +33,16 @@ public class StashOverview
         public List<Modifier> ExplicitModifiers { get; set; }
         public List<Modifier> MutatedModifiers { get; set; }
 
+        /// <summary>The frame of the item: 3 a unique, 9 and 10 a foil (relic) unique, whose icon says "relic".</summary>
+        public int? ItemClass { get; set; }
+
+        /// <summary>
+        /// A line of foil copies. ExileApi cannot tell a foil item from a normal one, and a foil sells for many times more
+        /// (a foil Mageblood "2 Flasks" line was the only 2 Flasks one): a normal item must never take its price.
+        /// </summary>
+        [JsonIgnore]
+        public bool IsFoil => ItemClass is 9 or 10;
+
         private ModMatcher.Pattern[] _explicitPatterns;
         private ModMatcher.Pattern[] _mutatedPatterns;
 
@@ -65,13 +75,26 @@ public class StashOverview
     private ILookup<string, Line> _byName;
     private ILookup<string, Line> _byBaseType;
 
-    [JsonIgnore]
-    public ILookup<string, Line> ByName => _byName ??= (Lines ?? []).Where(x => x?.Name != null).ToLookup(x => x.Name, StringComparer.Ordinal);
+    private bool? _allFoil;
 
-    /// <summary>Lines by base type; base type lines carry their base in the name only.</summary>
+    /// <summary>
+    /// Every line has a foil frame: Valdo maps are all listed so. There the frame says nothing and no line is left out;
+    /// in a list that has normal lines too (uniques, Forbidden jewels) the foil ones are.
+    /// </summary>
+    [JsonIgnore]
+    public bool AllFoil => _allFoil ??= Lines is { Count: > 0 } lines && lines.TrueForAll(x => x is { IsFoil: true });
+
+    /// <summary>Whether a line is used for pricing: not a foil copy, unless the whole list is foil (see <see cref="AllFoil"/>).</summary>
+    public bool Usable(Line line) => line != null && (!line.IsFoil || AllFoil);
+
+    /// <summary>Lines by name; foil lines are left out (see <see cref="Usable"/>).</summary>
+    [JsonIgnore]
+    public ILookup<string, Line> ByName => _byName ??= (Lines ?? []).Where(x => x?.Name != null && Usable(x)).ToLookup(x => x.Name, StringComparer.Ordinal);
+
+    /// <summary>Lines by base type; base type lines carry their base in the name only. Foil lines are left out.</summary>
     [JsonIgnore]
     public ILookup<string, Line> ByBaseType =>
-        _byBaseType ??= (Lines ?? []).Where(x => (x?.BaseType ?? x?.Name) != null).ToLookup(x => x.BaseType ?? x.Name, StringComparer.Ordinal);
+        _byBaseType ??= (Lines ?? []).Where(x => (x?.BaseType ?? x?.Name) != null && Usable(x)).ToLookup(x => x.BaseType ?? x.Name, StringComparer.Ordinal);
 
     public IEnumerable<Line> Named(string name) => string.IsNullOrEmpty(name) ? [] : ByName[name];
 
@@ -88,6 +111,7 @@ public class StashOverview
     /// <summary>Builds the indexes on the loading thread, before the data is handed to the render thread.</summary>
     public void BuildIndex()
     {
+        _ = AllFoil;
         _ = ByName;
         _ = ByBaseType;
     }

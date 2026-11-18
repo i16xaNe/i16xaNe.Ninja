@@ -46,6 +46,13 @@ public class CurrencyOverviewData
                 result.TryAdd(item.name, (line, item, (line.primaryValue ?? 0) * rate));
             }
 
+            // an overview priced in divines may leave the divine itself out of its lines: its price is the rate. Without it
+            // every divine figure of the overlay and the price of a Divine Orb would be gone
+            if (core.primary == "divine" && !result.ContainsKey("Divine Orb"))
+            {
+                result["Divine Orb"] = (new Line { id = "divine", primaryValue = 1 }, new Item { id = "divine", name = "Divine Orb", detailsId = "divine-orb" }, rate);
+            }
+
             return result;
         }
 

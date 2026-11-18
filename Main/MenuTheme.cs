@@ -9,7 +9,8 @@ namespace i16xaNe.Ninja;
 
 /// <summary>
 /// The look of the settings menu, the same as in i16xaNe.UltimatumHelper: a palette, the native ImGui colours to match it,
-/// and the custom widgets (toggle switch, framed buttons, setting rows, small-caps titles).
+/// and the custom widgets (toggle switch, framed buttons, setting rows, group headings, small-caps titles). Controls of a row
+/// wrap onto more lines (<see cref="Flow"/>) instead of running out of a narrow page.
 /// The palette comes from the current ExileApi theme (ImGui style colours) or is the built-in dark-and-gold one.
 /// </summary>
 internal static class MenuTheme
@@ -303,18 +304,63 @@ internal static class MenuTheme
 
     private const float SegmentPad = 16f, SegmentGap = 6f;
 
-    public static float SegmentedWidth(IReadOnlyList<string> items) =>
-        items.Sum(i => ImGui.CalcTextSize(i).X + SegmentPad * 2) + SegmentGap * (items.Count - 1);
+    /// <summary>Vertical gap between two lines of a control that wraps.</summary>
+    public const float LineGap = 8f;
 
-    /// <summary>Row of framed buttons, the selected one in the accent colour. Returns the clicked index, or -1.</summary>
-    public static int Segmented(string id, IReadOnlyList<string> items, int selected)
+    private static float SegmentWidth(string item) => ImGui.CalcTextSize(item).X + SegmentPad * 2;
+
+    /// <summary>The width of the framed buttons on one line.</summary>
+    public static float SegmentedWidth(IReadOnlyList<string> items) =>
+        items.Sum(SegmentWidth) + SegmentGap * Math.Max(0, items.Count - 1);
+
+    /// <summary>The widths of the framed buttons, each with the gap before it, as pieces for <see cref="Flow"/>.</summary>
+    public static (float[] Widths, float[] Gaps) SegmentPieces(IReadOnlyList<string> items) =>
+        (items.Select(SegmentWidth).ToArray(), Enumerable.Repeat(SegmentGap, items.Count).ToArray());
+
+    /// <summary>
+    /// Pieces left to right, a new line when the next one does not fit into <paramref name="maxWidth"/>. Returns where each
+    /// piece starts, from the top left corner of the block; <paramref name="size"/> is the whole block. Every line is a control high.
+    /// </summary>
+    /// <param name="gaps">The gap before each piece; dropped at the start of a line</param>
+    public static Vector2[] Flow(IReadOnlyList<float> widths, IReadOnlyList<float> gaps, float maxWidth, out Vector2 size)
+    {
+        var at = new Vector2[widths.Count];
+        float x = 0, y = 0, right = 0;
+        for (var i = 0; i < widths.Count; i++)
+        {
+            var gap = i == 0 ? 0 : gaps[i];
+            if (i > 0 && x + gap + widths[i] > maxWidth + 0.5f)
+            {
+                x = 0;
+                gap = 0;
+                y += ControlHeight + LineGap;
+            }
+
+            x += gap;
+            at[i] = new Vector2(x, y);
+            x += widths[i];
+            right = MathF.Max(right, x);
+        }
+
+        size = new Vector2(right, y + ControlHeight);
+        return at;
+    }
+
+    /// <summary>
+    /// Framed buttons, the selected one in the accent colour; they go on as many lines as <paramref name="maxWidth"/> needs.
+    /// Returns the clicked index, or -1.
+    /// </summary>
+    public static int Segmented(string id, IReadOnlyList<string> items, int selected, float maxWidth = float.MaxValue)
     {
         var dl = ImGui.GetWindowDrawList();
-        var pos = ImGui.GetCursorScreenPos();
+        var origin = ImGui.GetCursorScreenPos();
+        var (widths, gaps) = SegmentPieces(items);
+        var at = Flow(widths, gaps, maxWidth, out _);
         var clicked = -1;
         for (var i = 0; i < items.Count; i++)
         {
-            var w = ImGui.CalcTextSize(items[i]).X + SegmentPad * 2;
+            var pos = origin + at[i];
+            var w = widths[i];
             ImGui.SetCursorScreenPos(pos);
             if (ImGui.InvisibleButton($"{id}.{i}", new Vector2(w, ControlHeight))) clicked = i;
             var hovered = ImGui.IsItemHovered();
@@ -325,7 +371,6 @@ internal static class MenuTheme
             var ts = ImGui.CalcTextSize(items[i]);
             dl.AddText(pos + new Vector2((w - ts.X) / 2, (ControlHeight - ts.Y) / 2), U32(on ? Gold : Text), items[i]);
             if (hovered && !on) ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
-            pos.X += w + SegmentGap;
         }
 
         return clicked;
@@ -336,11 +381,18 @@ internal static class MenuTheme
     public const float RowHeight = 58f;
     private const float LabelScale = 1.08f;
 
+    /// <summary>A row with a control of a fixed size.</summary>
+    public static void Row(string label, string help, Vector2 controlSize, Action control, bool enabled = true, Vector4? labelColor = null) =>
+        Row(label, help, _ => controlSize, (_, _) => control(), enabled, labelColor);
+
     /// <summary>
     /// One setting: label on the left (hover it for <paramref name="help"/>), the control right-aligned, a thin line under it.
-    /// When both do not fit side by side the control goes under the label. <paramref name="control"/> draws at the cursor.
+    /// When the control does not fit beside the label on one line it goes under the label, with the whole width to wrap in.
     /// </summary>
-    public static void Row(string label, string help, Vector2 controlSize, Action control, bool enabled = true, Vector4? labelColor = null)
+    /// <param name="measure">The size of the control when it may take this width at most</param>
+    /// <param name="control">Draws the control at the cursor: the width it may take, and whether it stands under the label</param>
+    public static void Row(string label, string help, Func<float, Vector2> measure, Action<float, bool> control, bool enabled = true,
+        Vector4? labelColor = null)
     {
         var dl = ImGui.GetWindowDrawList();
         var start = ImGui.GetCursorScreenPos();
@@ -348,11 +400,14 @@ internal static class MenuTheme
 
         var labelSize = Measure(label, LabelScale);
         var helpWidth = string.IsNullOrEmpty(help) ? 0 : 28;
-        var stacked = labelSize.X + helpWidth + 24 + controlSize.X > w;
+        var room = w - labelSize.X - helpWidth - 24;
+        var size = measure(MathF.Max(room, 1));
+        var stacked = size.X > room || size.Y > ControlHeight + 0.5f;
+        if (stacked) size = measure(w);
         var labelPos = stacked
             ? new Vector2(start.X, start.Y + 14)
             : new Vector2(start.X, start.Y + (RowHeight - labelSize.Y) / 2);
-        var height = stacked ? 14 + labelSize.Y + 10 + controlSize.Y + 14 : RowHeight;
+        var height = stacked ? 14 + labelSize.Y + 10 + size.Y + 14 : RowHeight;
 
         Text2(dl, label, labelPos, LabelScale, enabled ? labelColor ?? Text : TextDim);
         if (helpWidth > 0)
@@ -367,11 +422,11 @@ internal static class MenuTheme
 
         ImGui.SetCursorScreenPos(stacked
             ? new Vector2(start.X, labelPos.Y + labelSize.Y + 10)
-            : new Vector2(start.X + w - controlSize.X, start.Y + (RowHeight - controlSize.Y) / 2));
+            : new Vector2(start.X + w - size.X, start.Y + (RowHeight - size.Y) / 2));
         if (!enabled) ImGui.BeginDisabled();
         try
         {
-            control();
+            control(stacked ? w : MathF.Max(room, size.X), stacked);
         }
         finally
         {
@@ -380,6 +435,38 @@ internal static class MenuTheme
 
         dl.AddLine(new Vector2(start.X, start.Y + height), new Vector2(start.X + w, start.Y + height), U32(Separator), 1f);
         ImGui.SetCursorScreenPos(new Vector2(start.X, start.Y + height + 1));
+        ImGui.Dummy(new Vector2(w, 1));
+    }
+
+    /// <summary>
+    /// A heading over a group of rows: spaced capitals in the accent colour and a line under them. On a narrow page a
+    /// heading that does not fit loses the spacing and wraps.
+    /// </summary>
+    public static void Group(string title)
+    {
+        ImGui.Dummy(new Vector2(1, 16));
+        var dl = ImGui.GetWindowDrawList();
+        var pos = ImGui.GetCursorScreenPos();
+        var w = ImGui.GetContentRegionAvail().X;
+        var lineHeight = ImGui.GetTextLineHeight();
+        var caps = title.ToUpperInvariant();
+        const float spacing = 1.5f;
+        var spacedWidth = caps.Sum(ch => ImGui.CalcTextSize(ch.ToString()).X + spacing);
+        var lines = 1;
+        if (spacedWidth <= w)
+        {
+            Spaced(dl, caps, pos, Gold, spacing);
+        }
+        else
+        {
+            var wrapped = Wrap(caps, w);
+            for (var i = 0; i < wrapped.Length; i++) dl.AddText(pos + new Vector2(0, i * (lineHeight + 2)), U32(Gold), wrapped[i]);
+            lines = wrapped.Length;
+        }
+
+        var y = pos.Y + lines * lineHeight + (lines - 1) * 2 + 8;
+        dl.AddLine(new Vector2(pos.X, y), new Vector2(pos.X + w, y), U32(Separator), 1f);
+        ImGui.SetCursorScreenPos(new Vector2(pos.X, y + 1));
         ImGui.Dummy(new Vector2(w, 1));
     }
 

@@ -19,6 +19,7 @@ public class Settings : ISettings
     public InventoryValueSettings InventoryValueSettings { get; set; } = new();
     public GroundItemSettings GroundItemSettings { get; set; } = new();
     public DropAlertSettings DropAlertSettings { get; set; } = new();
+    public PickupSettings PickupSettings { get; set; } = new();
     public UniqueIdentificationSettings UniqueIdentificationSettings { get; set; } = new();
     public TradeWindowSettings TradeWindowSettings { get; set; } = new();
     public HoveredItemSettings HoveredItemSettings { get; set; } = new();
@@ -177,6 +178,30 @@ public class DropAlertSettings
     public HotkeyNodeV2 ClearHotkey { get; set; } = new(Keys.None);
 }
 
+/// <summary>
+/// A key that picks up the items on the ground worth at least a chosen price, nearest first, by clicking their labels.
+/// </summary>
+public class PickupSettings
+{
+    /// <summary>No key: the pickup is off.</summary>
+    public HotkeyNodeV2 Hotkey { get; set; } = new(Keys.None);
+
+    /// <summary>From which value an item is picked up: a value level or a chaos value of your own. An unidentified unique counts with the most it can be.</summary>
+    public LevelChoice From { get; set; } = new(LevelChoice.Custom, 20);
+
+    /// <summary>Off: one press picks up everything in reach, until nothing is left. On: items are picked up while the key is held.</summary>
+    public ToggleNode HoldToPick { get; set; } = new(false);
+
+    /// <summary>How far from the character an item may lie, in grid cells (the game's own map units).</summary>
+    public RangeNode<int> Range { get; set; } = new(60, 10, 150);
+
+    /// <summary>How long a click is given before the item is clicked again (the character may still be walking to it).</summary>
+    public RangeNode<int> ClickDelayMs { get; set; } = new(250, 80, 1000);
+
+    /// <summary>The cursor goes back to where it was when the pickup is done.</summary>
+    public ToggleNode ReturnCursor { get; set; } = new(true);
+}
+
 public class UniqueIdentificationSettings
 {
     public ToggleNode IgnoreGameUniqueArtMapping { get; set; } = new(false);
@@ -236,7 +261,7 @@ public class StashValueSettings
             : type == InventoryType.DivinationStash
                 ? Off
                 : type is InventoryType.BlightStash or InventoryType.CurrencyStash or InventoryType.FragmentStash or InventoryType.DelveStash
-                or InventoryType.DeliriumStash or InventoryType.UltimatumStash
+                or InventoryType.DeliriumStash or InventoryType.UltimatumStash or InventoryType.BreachStash
                 ? AboveCell
                 : InsideCell;
         _layoutByType[type] = layout;

@@ -39,7 +39,22 @@ public partial class Main
     private readonly Dictionary<uint, DropAlert> _dropAlerts = new();
 
     /// <summary>Ground items of this area whose banner is done: picked up, or cleared with the key.</summary>
-    private readonly HashSet<uint> _dismissedDrops = [];
+    private HashSet<uint> _dismissedDrops = [];
+
+    /// <summary>
+    /// The played sounds and done banners of the last few area instances, by the instance: a portal to the hideout and back
+    /// into the same map adds every item still lying there again, and they must not all sound and show again.
+    /// </summary>
+    private readonly Dictionary<uint, (HashSet<uint> Played, HashSet<uint> Dismissed)> _areaDropMemory = new();
+    private readonly List<uint> _areaDropOrder = [];
+    private uint _dropArea;
+    private const int RememberedAreas = 8;
+
+    /// <summary>Drops read the moment they appeared (EntityAdded, maybe on another thread), by their ground entity, for their label.</summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<uint, (long World, CustomItem Item)> _spawnedItems = new();
+
+    /// <summary>An item removed closer than this (grid units) was picked up by someone; farther away it may only have left the view.</summary>
+    private const float GoneDistance = 60f;
 
     // wrapped to an hour in double first: as a float the tick count loses its milliseconds after a few days of uptime and the pulse stutters
     private static float Pulse(float hertz) => 0.5f + 0.5f * (float)Math.Sin(Environment.TickCount64 % 3_600_000 / 1000.0 * Math.Tau * hertz);
@@ -89,12 +104,21 @@ public partial class Main
         if (entity == null) return;
         lock (_dropAlertLock)
         {
+            if (!_dropAlerts.ContainsKey(entity.Id)) return;
+        }
+
+        // the game is read outside the lock: the render thread takes it every frame while banners are up
+        var player = GameController.Player;
+        Vector2? playerGrid = player is { IsValid: true } ? player.GridPosNum : null;
+        lock (_dropAlertLock)
+        {
             if (!_dropAlerts.TryGetValue(entity.Id, out var alert)) return;
-            var player = GameController.Player;
-            var standingNext = player is { IsValid: true } && Vector2.Distance(player.GridPosNum, alert.Grid) <= PickupDistance;
-            if (standingNext)
+            var distance = playerGrid is { } grid ? Vector2.Distance(grid, alert.Grid) : float.MaxValue;
+            // picked up by the player (standing next to it) or by a party member while it was well inside the view: gone.
+            // Only an item removed near the edge of the view may still be lying there, unseen
+            if (distance <= GoneDistance)
             {
-                // picked up: a label still on screen for a frame must not start the banner again
+                // a label still on screen for a frame must not start the banner again
                 _dropAlerts.Remove(entity.Id);
                 _dismissedDrops.Add(entity.Id);
             }
@@ -125,8 +149,17 @@ public partial class Main
         {
             if (!world.TryGetComponent<WorldItem>(out var worldItem) || worldItem.ItemEntity is not { IsValid: true } itemEntity) return;
             var item = new CustomItem(itemEntity, null);
+            if (item.ReadFailed) return;
             GetValue(item);
             OnDropSeen(item, world);
+            // its label, when it shows, takes this item instead of reading it from the game again. Only a stackable item
+            // (currency, fragments, cards...): its price does not hang on mods, which may not be read yet the moment an item
+            // appears. Kept with the address of its ground entity, which the label must have too
+            if (item.CurrencyInfo.MaxStackSize > 0)
+            {
+                if (_spawnedItems.Count > 2000) _spawnedItems.Clear();
+                _spawnedItems[world.Id] = (world.Address, item);
+            }
         }
         catch (Exception ex)
         {
@@ -177,13 +210,40 @@ public partial class Main
         }
     }
 
-    /// <summary>A new area: entity ids start over, so nothing of the old one is kept.</summary>
-    private void ResetDropAlerts()
+    /// <summary>
+    /// Another area: the banners go (their items are added again if they are there), what was played and dismissed in the
+    /// area left is put aside, and what is known of the area entered (back through a portal) is taken up again.
+    /// </summary>
+    private void SwitchDropArea(uint area)
     {
         lock (_dropAlertLock)
         {
             _dropAlerts.Clear();
-            _dismissedDrops.Clear();
+            if (_dropArea != 0)
+            {
+                _areaDropMemory[_dropArea] = (_soundPlayedTracker, _dismissedDrops);
+                _areaDropOrder.Remove(_dropArea);
+                _areaDropOrder.Add(_dropArea);
+            }
+
+            if (area != 0 && _areaDropMemory.Remove(area, out var known))
+            {
+                _soundPlayedTracker = known.Played;
+                _dismissedDrops = known.Dismissed;
+                _areaDropOrder.Remove(area);
+            }
+            else
+            {
+                _soundPlayedTracker = [];
+                _dismissedDrops = [];
+            }
+
+            _dropArea = area;
+            while (_areaDropOrder.Count > RememberedAreas)
+            {
+                _areaDropMemory.Remove(_areaDropOrder[0]);
+                _areaDropOrder.RemoveAt(0);
+            }
         }
     }
 
@@ -224,7 +284,12 @@ public partial class Main
         }
         else
         {
-            lock (_dropAlertLock) alerts = _dropAlerts.Values.OrderByDescending(x => x.MaxChaos).ToList();
+            lock (_dropAlertLock)
+            {
+                // nearly always: nothing to sort, nothing to allocate
+                if (_dropAlerts.Count == 0) return;
+                alerts = _dropAlerts.Values.OrderByDescending(x => x.MaxChaos).ToList();
+            }
         }
 
         if (alerts.Count == 0) return;

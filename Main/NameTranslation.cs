@@ -268,6 +268,8 @@ public partial class Main
 
                 Add(localName, englishName);
                 Add((string)local["type"], (string)english["type"]);
+                // a transfigured gem has the type of its base gem; its own name is only in the text
+                Add((string)local["text"], (string)english["text"]);
             }
         }
 

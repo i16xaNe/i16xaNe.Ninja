@@ -30,14 +30,14 @@ public partial class Main
         PreviewCaption(T("On the ground", "На земле"));
         DrawGroundPreview(width);
 
-        PreviewCaption(T("Price colour by value", "Цвет цены по величине"));
+        PreviewCaption(T("Price colour by value, chaos", "Цвет цены по стоимости, хаос"));
         DrawLevelsPreview(width);
 
         // the hint in a dashed box, as in the other i16xaNe plugins
         ImGui.Dummy(new Vector2(1, 10));
         var hint = T(
-            "The example follows the settings at once. The real alert can be shown on the screen from the Alerts page.",
-            "Пример меняется сразу вместе с настройками. Настоящее уведомление можно показать на экране в разделе «Уведомления».");
+            "The examples change with the settings at once. A real alert can be shown in the game from the Alerts page.",
+            "Примеры сразу меняются вместе с настройками. Настоящее уведомление можно показать в игре в разделе «Уведомления».");
         var lines = MenuTheme.Wrap(hint, width - 32);
         var line = ImGui.GetTextLineHeightWithSpacing();
         var min = ImGui.GetCursorScreenPos();
@@ -390,7 +390,9 @@ public partial class Main
         drawList.AddCircleFilled(artCenter, size * 0.24f, ToU32(Alpha(art, 0.85f)), 24);
         drawList.AddCircleFilled(artCenter - new Vector2(size * 0.06f), size * 0.08f, ToU32(Alpha(Color.White, 0.35f)), 12);
 
-        if (!Settings.PriceOverlaySettings.Show) return;
+        // no strip where the overlay draws none: switched off, or a cheap item while cheap ones are hidden
+        var overlay = Settings.PriceOverlaySettings;
+        if (!overlay.Show || overlay.ShowAboveMinValueOnly && overlay.MinValueForDisplay >= chaos) return;
 
         var tier = GetPriceTier(chaos);
         var gold = st.GoldAccentColor.Value;

@@ -111,6 +111,37 @@ internal static class AudioConverter
             while (pcmData.Length < limit)
             {
                 Check(reader.ReadSample(FirstAudioStream, 0, out _, out var flags, out _, out var sample), "decode it");
+
+                // some decoders (HE-AAC in .m4a) find the real rate or channels only once they decode: the sample that comes
+                // with the change is in the new format. Before any sound is kept the new format is simply taken; a change in
+                // the middle would leave the header wrong for part of the sound, and the cue would play at the wrong speed
+                if ((flags & CurrentMediaTypeChanged) != 0)
+                {
+                    Check(reader.GetCurrentMediaType(FirstAudioStream, out var changed), "decode it");
+                    try
+                    {
+                        Check(changed.GetUINT32(ref MtNumChannels, out var newChannels), "read the channels");
+                        Check(changed.GetUINT32(ref MtSamplesPerSecond, out var newRate), "read the sample rate");
+                        if (newChannels != channels || newRate != rate)
+                        {
+                            if (pcmData.Length > 0 || newChannels == 0 || newRate == 0)
+                            {
+                                if (sample != null) Marshal.ReleaseComObject(sample);
+                                throw new InvalidDataException("the format changes inside the file; save it as WAV or MP3");
+                            }
+
+                            channels = newChannels;
+                            rate = newRate;
+                            frame = (int)channels * 2;
+                            limit = (long)(Math.Max(0.5, maxSeconds) * rate) * frame;
+                        }
+                    }
+                    finally
+                    {
+                        Marshal.ReleaseComObject(changed);
+                    }
+                }
+
                 try
                 {
                     if (sample != null)
@@ -221,6 +252,9 @@ internal static class AudioConverter
     private const int AllStreams = unchecked((int)0xFFFFFFFE);
     private const int FirstAudioStream = unchecked((int)0xFFFFFFFD);
     private const int EndOfStream = 0x2;
+
+    /// <summary>MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED: the decoder switched to another format.</summary>
+    private const int CurrentMediaTypeChanged = 0x20;
 
     private static Guid MtMajorType = new("48eba18e-f8c9-4687-bf11-0a74c9f96a8f");
     private static Guid MtSubtype = new("f7e34c9a-42e8-4714-b74b-cb29d72c35e5");
