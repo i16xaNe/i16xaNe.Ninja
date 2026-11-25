@@ -1064,6 +1064,15 @@ public partial class Main
             item.CellRect = item.Element == null ? default : ReadOrDefault(() => item.Element.GetClientRect());
         }
 
+        if (earnedView is not { Visible: true } &&
+            nextView is { Visible: true, Items: [{ Element: { } nextCell }] } &&
+            lastView is { Visible: true, Items: [var currentReward] } && currentReward.PriceData.MinChaosValue > 0)
+        {
+            // The current reward can expose only its icon. Use the neighboring card's width and bottom edge.
+            var nextCard = ReadOrDefault(() => nextCell.GetClientRect());
+            currentReward.CellRect = AlignUltimatumRewardCard(currentReward.CellRect, nextCard);
+        }
+
         if (previous?.PriceSource != state.PriceSource)
         {
             GetValue(state.EarnedItems);
@@ -1075,6 +1084,15 @@ public partial class Main
         state.NextReward = state.NextItems.Sum(x => x.PriceData.MinChaosValue);
         state.LastReward = state.LastItems.Sum(x => x.PriceData.MinChaosValue);
         return state;
+    }
+
+    private static RectangleF AlignUltimatumRewardCard(RectangleF reward, RectangleF nextCard)
+    {
+        if (!IsDrawableRect(reward) || !IsDrawableRect(nextCard) || nextCard.Height <= nextCard.Width ||
+            reward.Width > nextCard.Width || reward.Top < nextCard.Top || reward.Bottom > nextCard.Bottom)
+            return reward;
+
+        return new RectangleF(reward.Center.X - nextCard.Width / 2, nextCard.Top, nextCard.Width, nextCard.Height);
     }
 
     #endregion
