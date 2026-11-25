@@ -656,16 +656,6 @@ public partial class Main
 
     #region Ground highlight
 
-    /// <summary>The most valuable world item on the ground right now, if it is worth highlighting.</summary>
-    private ItemOnGround FindBestDrop(List<ItemOnGround> items)
-    {
-        var settings = Settings.GroundItemSettings;
-        if (!settings.HighlightBestDrop) return null;
-        return items
-            .Where(x => x.Type == GroundItemProcessingType.WorldItem && x.Item.PriceData.MaxChaosValue >= Threshold(settings.HighlightFrom))
-            .MaxBy(x => x.Item.PriceData.MaxChaosValue);
-    }
-
     /// <summary>A small pulsing highlight around the best drop, with a pointer above its label.</summary>
     private void DrawBestDropHighlight(RectangleF area, int tier)
     {

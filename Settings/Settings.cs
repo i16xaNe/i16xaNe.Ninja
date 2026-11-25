@@ -71,8 +71,10 @@ public class LeagueSpecificSettings
     public ToggleNode ShowSanctumRewardPrices { get; set; } = new(true);
     public ToggleNode ShowVillageUniqueDisenchantValueWindow { get; set; } = new(false);
 
-    public ToggleNode ShowExpeditionVendorOverlay { get; set; } = new(false);
+    public ToggleNode ShowExpeditionVendorOverlay { get; set; } = new(true);
     public ToggleNode ShowUltimatumOverlay { get; set; } = new(true);
+    public ToggleNode ShowVoyageWindowPrices { get; set; } = new(true);
+    public ToggleNode ShowUtilityWindowPrices { get; set; } = new(true);
 
     public ToggleNode ShowWindowTotals { get; set; } = new(true);
 
@@ -85,6 +87,7 @@ public class InventoryValueSettings
     public ToggleNode Show { get; set; } = new(true);
 
     public ToggleNode ShowItemPrices { get; set; } = new(true);
+    public ToggleNode ShowEquipmentPrices { get; set; } = new(true);
 
     public ToggleNode DockTotalToInventory { get; set; } = new(true);
 
@@ -238,13 +241,9 @@ public class StashValueSettings
     public ToggleNode IgnoreChatPanel { get; set; } = new(false);
     public Dictionary<string, StashPriceOverlayLayout> StashTabPriceOverlayPerType { get; set; } = [];
 
-    // tabs with fixed slots read better with the price above the cell; the others have it inside, at the bottom
+    // Use the bottom of dense slots where an outside strip could overlap the neighboring row.
     private static readonly StashPriceOverlayLayout AboveCell = new() { Vertical = PriceOverlayVertical.Top, Edge = PriceOverlayEdge.Outside };
     private static readonly StashPriceOverlayLayout InsideCell = new() { Vertical = PriceOverlayVertical.Bottom, Edge = PriceOverlayEdge.Inside };
-
-    // the divination card tab can be zoomed and scrolled, and ExileApi gives its cells where they would be without either:
-    // the strips would land beside the cards and on the interface, so they are off there unless switched on by hand
-    private static readonly StashPriceOverlayLayout Off = new() { Enabled = false, Vertical = PriceOverlayVertical.Bottom, Edge = PriceOverlayEdge.Inside };
 
     private readonly Dictionary<InventoryType, StashPriceOverlayLayout> _layoutByType = new();
 
@@ -259,10 +258,7 @@ public class StashValueSettings
 
         var layout = StashTabPriceOverlayPerType?.TryGetValue(type.ToString(), out var saved) == true && saved != null
             ? saved
-            : type == InventoryType.DivinationStash
-                ? Off
-                : type is InventoryType.BlightStash or InventoryType.CurrencyStash or InventoryType.FragmentStash or InventoryType.DelveStash
-                or InventoryType.DeliriumStash or InventoryType.UltimatumStash or InventoryType.BreachStash
+            : type is InventoryType.FragmentStash or InventoryType.DeliriumStash or InventoryType.BreachStash
                 ? AboveCell
                 : InsideCell;
         _layoutByType[type] = layout;

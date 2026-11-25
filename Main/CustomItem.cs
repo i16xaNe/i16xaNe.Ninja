@@ -54,6 +54,7 @@ public class CustomItem
     /// those grids keep still, and reading it for every strip every frame walked the parents of hundreds of cells.
     /// </summary>
     public SharpDX.RectangleF CellRect;
+    internal Element LiveCellElement;
 
     public readonly Entity Entity;
     public int ItemLevel;
@@ -354,8 +355,8 @@ public class CustomItem
 
             if (itemEntity.TryGetComponent<Stack>(out var stack))
             {
-                CurrencyInfo.StackSize = stack.Size;
-                CurrencyInfo.MaxStackSize = stack.Info.MaxStackSize;
+                CurrencyInfo.StackSize = Math.Max(1, stack.Size);
+                CurrencyInfo.MaxStackSize = stack.Info?.MaxStackSize ?? baseItemType?.CurrencyInfo?.MaxStackSize ?? 0;
                 CurrencyInfo.IsShard = IsShardName(BaseName);
             }
 

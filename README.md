@@ -13,10 +13,10 @@ The settings live under `config/i16xaNe.Ninja` and `config/global/i16xaNe.Ninja_
 
 ## What it shows
 
-- **Items**: a price strip on items in the stash, inventory, league and vendor windows. Ordinary prices use muted text,
+- **Items**: a price strip on items in the stash, backpack, equipped slots, and supported league and vendor windows. Ordinary prices use muted text,
   valuable ones use amber text, and extra valuable ones use gold text and an optional frame. In Ritual the market
   price goes at the top of the reward cell, away from the tribute cost. A Chaos Orb or Divine Orb icon identifies each
-  price. Currency icons line up at the left and use the same size in equally sized cells. Large values use compact
+  price. Icons line up at the left and numbers line up at the right. Large values use compact
   notation such as 1.2k. Adjust the font size under **Prices → Price text size**.
   Quad tabs use a shorter strip, a common text size and compact values. The hovered tooltip shows the detailed value.
 - **Panels**: the worth of the open stash tab with its most valuable items, the inventory total, the trade window
@@ -25,7 +25,8 @@ The settings live under `config/i16xaNe.Ninja` and `config/global/i16xaNe.Ninja_
 - **Hovered item**: a tooltip with the price in chaos and divines, the price of one item of a stack, the seven day change;
   for an Inscribed Ultimatum what it takes and what it gives.
 - **Ground**: a price plaque next to a ground label, with the same price colours. An unidentified unique
-  shows a price range when it can be one of several items. The most valuable drop can have a pulsing outline.
+  shows a price range when it can be one of several items. The most valuable drops get first choice of space.
+  Plaques use a free side of the label and stay clear of adjacent labels, the tooltip and side panels.
 - **Memory Vaults**: prices on Forbidden Reliquary rewards. When only the tooltip is available, gem and stack prices
   can be matched from the displayed name and item details.
 - **Drop alerts**: a banner at the top of the screen with an arrow towards the item; it stays until the item is picked
@@ -39,8 +40,13 @@ Unique variants that poe.ninja prices apart (Mageblood by flasks, Voices by pass
 
 The sections are in the sidebar on wide windows and in a list at the top on smaller ones. Use **Main settings** or
 **All settings** at the top of each section. The menu remembers the choice for each section while the plugin is loaded.
-Prices, Ground, Alerts and Look show a live preview on the right when there is room. On smaller windows, open
+Prices, Ground, Alerts, Game windows and Look show a live preview on the right when there is room. The price preview
+can show the backpack, Quad, Ritual or the current stash tab. On smaller windows, open
 **Live preview** above the settings. Controls that depend on an inactive switch are dimmed.
+
+**Prices** controls the backpack and equipped-slot strips and the layout for each stash tab type. **Panels** controls
+totals and summaries. **Game windows** controls league and vendor overlays, including Voyage, the map device, the
+Horticrafting Station and the divination card exchange.
 
 The menu follows the active ExileApi theme. The language selector has Auto, RU and EN.
 Russian text needs a font with Cyrillic glyphs in ExileApi. The interface displays English until the font supports Cyrillic.
@@ -68,8 +74,8 @@ built from the public trade data lists of pathofexile.com. A copy ships with the
 League > All settings > Dictionary > Update downloads a fresh one, which is worth doing after a new league adds items
 (it now also learns the names of transfigured gems).
 
-Not covered: cluster jewel passives, Forbidden jewel passives, Foulborn modifiers, Sanctum rewards and Expedition
-vendor windows, which are matched by English text.
+Cluster jewel passives, Forbidden jewel passives and Foulborn modifiers still use English matching. Sanctum rewards
+use the displayed item when ExileApi exposes it and can also match English and common Russian currency captions.
 
 ## Cluster jewels
 

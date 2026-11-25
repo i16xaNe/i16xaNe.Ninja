@@ -19,7 +19,7 @@ namespace i16xaNe.Ninja;
 public partial class Main
 {
     private const float MenuItemWidth = 230f;
-    private const float PreviewWidth = 320f;
+    private const float PreviewWidth = 340f;
     private const float SliderWidth = 220f;
 
     // always in English: it is shown when Russian letters cannot be drawn
@@ -56,6 +56,10 @@ public partial class Main
             "Totals and summaries next to game windows. Drag a panel by the dots in its corner, double click them to put it back.",
             "Суммы и сводки рядом с окнами игры. Панель перетаскивается за точки в углу, двойной щелчок по ним - вернуть на место.",
             DrawPanelsPage, DrawPanelsDetails),
+        new("windows", "Game windows", "Окна игры",
+            "Price overlays for rewards, league mechanics and shops.",
+            "Ценники на наградах, в окнах механик и у торговцев.",
+            DrawGameWindowsPage, DrawGameWindowsDetails),
         new("look", "Look", "Оформление",
             "Colours of the menu and of the prices, frames and outlines.",
             "Цвета меню и цен, рамки и обводка.",
@@ -944,15 +948,19 @@ public partial class Main
         var style = Settings.StyleSettings;
 
         RowSwitch("overlayShow", overlay.Show, "Prices on items", "Цены на предметах",
-            "A strip with the price on every item.", "Полоса с ценой на каждом предмете.");
+            "The main switch for prices in item cells.", "Общий переключатель ценников в ячейках.");
+        RowSwitch("inventoryItems", Settings.InventoryValueSettings.ShowItemPrices, "Backpack prices", "Цены в рюкзаке",
+            enabled: overlay.Show);
+        RowSwitch("equipmentItems", Settings.InventoryValueSettings.ShowEquipmentPrices, "Equipped item prices", "Цены на экипировке",
+            enabled: overlay.Show);
         RowPercent("overlayTextScale", overlay.TextScale, "Price text size", "Размер цифр в ценниках",
             "Use a larger font for item prices when the cell has room.", "Увеличивает цифры в ценниках, если в ячейке хватает места.");
         RowSwitch("showInDivines", style.ShowExpensiveInDivines, "Expensive in divines", "Дорогие предметы в див.",
             "Prices from this value on are written in divines.", "Начиная с этого порога цена показывается в див.",
             style.ShowExpensiveInDivines ? FloatAddon("divineSwitch", style.DivineSwitchThreshold, "%.2f", "from", "от", "divine", "див.") : null);
         RowSwitch("overlayMinOnly", overlay.ShowAboveMinValueOnly, "Hide cheap items", "Скрывать дешёвое",
-            "Items worth this much or less get no price strip.", "Предметы с такой ценой и дешевле остаются без полосы с ценой.",
-            overlay.ShowAboveMinValueOnly ? FloatAddon("overlayMin", overlay.MinValueForDisplay, "%.1f", "up to", "до", "chaos", "хаоса") : null);
+            "Prices below this amount are hidden.", "Цены ниже этого порога скрываются.",
+            overlay.ShowAboveMinValueOnly ? FloatAddon("overlayMin", overlay.MinValueForDisplay, "%.1f", "from", "от", "chaos", "хаоса") : null);
         RowValueLevels();
     }
 
@@ -1060,8 +1068,8 @@ public partial class Main
 
         MenuGroup("Where the price sits on an item", "Где цена стоит на предмете");
         MenuNote(
-            "For each type of stash tab. In tabs with fixed slots (currency, fragments) the price reads better above the cell.",
-            "Для каждого типа вкладки тайника. Во вкладках с фиксированными ячейками (валюта, фрагменты) цена лучше читается над ячейкой.");
+            "Set the position for each stash tab type. On tight grids, prices fit inside the cell.",
+            "Задай положение для каждого типа вкладки. В плотной сетке ценник помещается внутри ячейки.");
         DrawStashLayoutTable();
     }
 
@@ -1074,9 +1082,13 @@ public partial class Main
         (PriceOverlayVertical.Bottom, PriceOverlayEdge.Outside),
     ];
 
+    private bool _onlyActiveStashTab;
+
     private void DrawStashLayoutTable()
     {
         var stash = Settings.StashValueSettings;
+        if (_stashPanelOpen && _stashTabType.HasValue)
+            ImGui.Checkbox($"{T("Current tab only", "Только открытая вкладка")}##stashTabFilter", ref _onlyActiveStashTab);
         string[] places =
         [
             T("Above the cell", "Над ячейкой"),
@@ -1095,6 +1107,8 @@ public partial class Main
             ImGui.TableHeadersRow();
             foreach (var type in Enum.GetValues<InventoryType>())
             {
+                if (type is InventoryType.PlayerInventory or InventoryType.VendorInventory ||
+                    _onlyActiveStashTab && _stashPanelOpen && _stashTabType is { } current && type != current) continue;
                 var typeName = type.ToString();
                 var layout = stash.GetPriceOverlayLayout(type);
                 var enabled = layout.Enabled;
@@ -1113,7 +1127,9 @@ public partial class Main
 
                 ImGui.TableNextColumn();
                 ImGui.SetNextItemWidth(comboWidth);
+                ImGui.BeginDisabled(!enabled);
                 changed |= ImGui.Combo($"##stashPlace{typeName}", ref place, places, places.Length);
+                ImGui.EndDisabled();
 
                 // a new layout each time: the one read above may be the default shared by other tab types
                 if (changed)
@@ -1426,21 +1442,17 @@ public partial class Main
 
     private void DrawPanelsPage()
     {
-        var league = Settings.LeagueSpecificSettings;
         var style = Settings.StyleSettings;
 
         RowSwitch("stashShow", Settings.StashValueSettings.Show, "Stash tab value", "Ценность вкладки тайника",
             "The total of the open tab and its most valuable items.", "Сумма открытой вкладки и самые ценные предметы в ней.");
-        RowSwitch("inventoryShow", Settings.InventoryValueSettings.Show, "Inventory total and prices", "Сумма и цены в инвентаре");
-        RowSwitch("leagueTotals", league.ShowWindowTotals, "League and vendor windows", "Окна лиг и торговцев",
+        RowSwitch("inventoryShow", Settings.InventoryValueSettings.Show, "Backpack total", "Сумма в рюкзаке");
+        RowSwitch("leagueTotals", Settings.LeagueSpecificSettings.ShowWindowTotals, "Offer summaries", "Сводки предложений",
             "The name of the window, what the offered items are worth and the three most valuable of them.",
             "Название окна, сколько стоят предложенные предметы и три самых ценных из них.");
         RowSwitch("tradeShow", Settings.TradeWindowSettings.Show, "Trade window", "Окно обмена",
             "What each side offers and your profit or loss. Also in the window for selling to a vendor.",
             "Сколько стоит предложение каждой стороны, ваша выгода или убыток. Также в окне продажи торговцу.");
-        RowSwitch("leagueUltimatum", league.ShowUltimatumOverlay, "Ultimatum", "Ультиматум",
-            "Prices on the rewards and, from the first beaten wave on, a panel: earned so far, the next wave and the final round.",
-            "Цены на наградах и, с первой пройденной волны, панель: сколько заработано, следующая волна и последний раунд.");
         RowSwitch("hoverShow", Settings.HoveredItemSettings.Show, "Price tooltip on hover", "Подсказка с ценой при наведении");
 
         if (RowButton("resetPanels", "Moved panels", "Сдвинутые панели", "Put all back", "Вернуть все на место", enabled: style.PanelOffsets.Count > 0))
@@ -1453,7 +1465,6 @@ public partial class Main
         var inventory = Settings.InventoryValueSettings;
         var hover = Settings.HoveredItemSettings;
         var trade = Settings.TradeWindowSettings;
-        var league = Settings.LeagueSpecificSettings;
 
         MenuGroup("Stash tab value", "Ценность вкладки");
         RowXY("stashPos", stash.PositionX, stash.PositionY, "Position, px", "Положение, пикс.",
@@ -1465,7 +1476,6 @@ public partial class Main
 
         MenuGroup("Inventory", "Инвентарь");
         var inventoryOn = inventory.Show.Value;
-        RowSwitch("inventoryItems", inventory.ShowItemPrices, "Prices on inventory items", "Цены на предметах инвентаря", enabled: inventoryOn);
         RowSwitch("inventoryDock", inventory.DockTotalToInventory, "Total above the inventory", "Сумма над инвентарём",
             "Off: place it by hand with the position below.", "Выкл.: поставьте её вручную в положение ниже.", enabled: inventoryOn);
         RowXY("inventoryPos", inventory.PositionX, inventory.PositionY, "Position, px", "Положение, пикс.",
@@ -1509,19 +1519,35 @@ public partial class Main
         MenuGroup("Trade window", "Окно обмена");
         RowXY("tradeOffset", trade.OffsetX, trade.OffsetY, "Panel shift, px", "Сдвиг панели, пикс.",
             "From its place to the right of the trade window. Minus: left or up.", "От места справа от окна обмена. Минус - влево или вверх.");
+    }
 
-        MenuGroup("Prices in league and vendor windows", "Цены в окнах лиг и торговцев");
+    private void DrawGameWindowsPage()
+    {
+        var league = Settings.LeagueSpecificSettings;
+
+        MenuGroup("League mechanics", "Механики лиг");
         RowSwitch("leagueRitual", league.ShowRitualWindowPrices, "Ritual", "Ритуал");
-        RowSwitch("leagueSanctum", league.ShowSanctumRewardPrices, "Sanctum rewards", "Награды Святилища",
-            "Works with an English client only: the reward is read from its text.", "Работает только в английском клиенте: награда читается из её текста.");
-        RowSwitch("leagueExpedition", league.ShowExpeditionVendorOverlay, "Expedition vendors", "Торговцы Экспедиции",
-            "Works with an English client only: the vendor is told by the window title.", "Работает только в английском клиенте: торговец узнаётся по заголовку окна.");
-        RowSwitch("leagueArtifacts", league.ShowArtifactChaosPrices, "Artifact costs in chaos", "Цена артефактов в хаосе",
-            "At Expedition vendors the cost in artifacts is also shown in chaos.", "У торговцев Экспедиции стоимость в артефактах показывается и в хаосе.");
+        RowSwitch("leagueUltimatum", league.ShowUltimatumOverlay, "Ultimatum", "Ультиматум",
+            "Reward prices and the value of each stage.", "Цены наград и стоимость каждого этапа.");
+        RowSwitch("leagueSanctum", league.ShowSanctumRewardPrices, "Sanctum rewards", "Награды Святилища");
+        RowSwitch("leagueExpedition", league.ShowExpeditionVendorOverlay, "Expedition vendors", "Торговцы Экспедиции");
+        RowSwitch("leagueVoyage", league.ShowVoyageWindowPrices, "Voyage charts, capsule and rewards", "Морские карты, капсула и награды");
         RowSwitch("leagueMercenary", league.ShowMercenaryInventoryPrices, "Mercenary inventory", "Инвентарь наёмника");
         RowSwitch("leagueTrapped", league.ShowTrappedStashPrices, "Trapped stash", "Сундук с ловушкой");
         RowSwitch("leagueVillage", league.ShowVillageRewardWindowPrices, "Kingsmarch rewards", "Награды Кингсмарша");
+
+        MenuGroup("Shops and utilities", "Торговцы и другие окна");
         RowSwitch("leaguePurchase", league.ShowPurchaseWindowPrices, "Vendor shops", "Лавки торговцев");
+        RowSwitch("leagueUtilities", league.ShowUtilityWindowPrices, "Map device, Harvest and card exchange", "Машина карт, Жатва и обмен карт");
+    }
+
+    private void DrawGameWindowsDetails()
+    {
+        var league = Settings.LeagueSpecificSettings;
+        MenuGroup("More price information", "Дополнительные цены");
+        RowSwitch("leagueArtifacts", league.ShowArtifactChaosPrices, "Artifact costs in chaos", "Цена артефактов в хаосе",
+            "Estimates the value of 100 artifacts from the market price of the offer.",
+            "Оценивает стоимость 100 артефактов по рыночной цене предложения.", enabled: league.ShowExpeditionVendorOverlay);
         RowSwitch("leagueDisenchant", league.ShowVillageUniqueDisenchantValueWindow, "Disenchant values of uniques", "Ценность распыления уников",
             "A separate window with a table to sort: price, dust and dust per chaos.", "Отдельное окно с таблицей: цена, пыль и пыль за хаос.");
     }
@@ -1540,8 +1566,8 @@ public partial class Main
             MenuWarning(CyrillicFontHint);
         }
 
-        RowSwitch("tierOutline", style.OutlineAllPrices, "Outline on every price", "Обводка у всех цен",
-            "Adds an edge to item prices.", "Добавляет тонкую границу у ценников на предметах.");
+        RowSwitch("tierOutline", style.OutlineAllPrices, "Outline ordinary prices", "Обводка у обычных цен",
+            "Adds a subdued edge to lower-value item prices.", "Добавляет приглушённую границу у ценников недорогих предметов.");
         RowSwitch("tierFrame", style.FrameExtraValuableItems, "Gold frame on extra valuable", "Золотая рамка у очень ценного",
             "Frames item cells and ground price tags.", "Выделяет ячейки предметов и ценники на земле.");
     }

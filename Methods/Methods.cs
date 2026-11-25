@@ -70,16 +70,18 @@ public partial class Main
 
     /// <summary>
     /// The items in the given cells. Reading an item is the costly part of a refresh (a dozen components and, for a unique, every
-    /// mod text), and nearly all items are the same from one refresh to the next: an item is kept for its cell for about two
-    /// seconds, and read again at once when its stack changes. The cells do not all run out together, so the work is spread.
+    /// mod text), and nearly all items are the same from one refresh to the next. Each cell has a staggered lifetime and a
+    /// changed stack is read again at once.
     /// </summary>
     private List<CustomItem> FormatItems(IEnumerable<NormalInventoryItem> cells)
     {
         var now = Environment.TickCount64;
         var result = new List<CustomItem>();
+        var seen = new HashSet<long>();
         foreach (var cell in cells)
         {
-            if (cell?.Item is not { IsValid: true } entity) continue;
+            if (cell is not { Address: not 0 } || !seen.Add(cell.Address) ||
+                ReadOrDefault(() => cell.Item) is not { Address: not 0, IsValid: true } entity) continue;
 
             var key = (cell.Address, entity.Address);
             if (_itemCache.TryGetValue(key, out var known) &&
@@ -95,11 +97,11 @@ public partial class Main
                 continue;
             }
 
-            var item = new CustomItem(cell) { ReadAt = now, SeenAt = now };
+            var item = new CustomItem(entity, cell) { ReadAt = now, SeenAt = now };
             // an item whose read failed is not kept: the next refresh tries again
             if (item.ReadFailed) _itemCache.Remove(key);
             else _itemCache[key] = item;
-            result.Add(item);
+            if (!item.ReadFailed) result.Add(item);
         }
 
         // cells that are no longer shown leave the cache
@@ -220,6 +222,10 @@ public partial class Main
         // the item cell cast to NormalInventoryItem no longer gives the item and its tooltip
         var hover = uiHover.AsObject<HoverItemIcon>();
         if (hover.ToolTipType is ToolTipType.None or ToolTipType.ItemInChat) return;
+        var tooltip = ItemTooltip(hover);
+        if (tooltip == null) return;
+        HoveredItemTooltipRect = tooltip.GetClientRectCache;
+
         var poeEntity = ReadOrDefault(() => hover.Item);
         if (poeEntity is not { Address: not 0, IsValid: true })
         {
@@ -227,9 +233,6 @@ public partial class Main
             poeEntity = ReadOrDefault(() => uiHover.AsObject<NormalInventoryItem>().Item);
             if (poeEntity is not { Address: not 0, IsValid: true }) return;
         }
-
-        var tooltip = ItemTooltip(hover);
-        if (tooltip == null) return;
 
         // the same item under the cursor is read and priced again only a few times a second, not every frame;
         // a stack split or a price reload changes the key at once
@@ -261,7 +264,6 @@ public partial class Main
 
         if (HoveredItem == null) return;
         if (Settings.DebugSettings.InspectHoverHotkey.PressedOnce()) _inspectedItem = HoveredItem;
-        HoveredItemTooltipRect = tooltip.GetClientRectCache;
         // a cluster jewel of a kind not named yet: its name is in the game's tooltip
         LearnHoveredClusterName(hover, tooltip);
     }

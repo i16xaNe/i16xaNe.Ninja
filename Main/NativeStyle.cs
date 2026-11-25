@@ -385,27 +385,41 @@ public partial class Main
 
     private static float QuadStripHeight(float cellHeight) => MathF.Floor(cellHeight * 0.45f);
 
-    private (float Icon, float Gap, float Scale) FitQuadStripPrice(float width, float height, Vector2 digits, float textWidth)
+    private static RectangleF ItemStripBounds(RectangleF box, float width, float height, StashPriceOverlayLayout layout, bool quad)
+    {
+        var gap = quad ? 1 : 2;
+        var h = layout.Edge == PriceOverlayEdge.Outside ? height : MathF.Min(height, box.Height - gap * 2);
+        var top = (layout.Vertical, layout.Edge) switch
+        {
+            (PriceOverlayVertical.Top, PriceOverlayEdge.Outside) => box.Top - gap - h,
+            (PriceOverlayVertical.Top, PriceOverlayEdge.Inside) => box.Top + gap,
+            (PriceOverlayVertical.Bottom, PriceOverlayEdge.Outside) => box.Bottom + gap,
+            _ => box.Bottom - gap - h,
+        };
+        return new RectangleF(box.Left, top, width, h);
+    }
+
+    private (float Icon, float Scale) FitQuadStripPrice(float width, float height, Vector2 digits, float textWidth)
     {
         var verticalRoom = MathF.Max(1, height - 2);
-        var icon = MathF.Max(1, MathF.Floor(MathF.Min(verticalRoom, width * 0.31f)));
+        var icon = MathF.Max(1, MathF.Floor(MathF.Min(verticalRoom, width * 0.27f)));
         var gap = MathF.Min(1, width * 0.1f);
         var widthForText = MathF.Max(1, MathF.Max(digits.X, textWidth));
         var scale = MathF.Min(Settings.PriceOverlaySettings.TextScale.Value,
             MathF.Min(verticalRoom / MathF.Max(digits.Y, 1), (width - icon - gap) / widthForText));
-        return (icon, gap, scale);
+        return (icon, scale);
     }
 
-    private (float Icon, float Gap, float Scale) FitStripPrice(float width, float height, Vector2 textSize)
+    private (float Icon, float Scale) FitStripPrice(float width, float height, Vector2 textSize)
     {
         var verticalRoom = MathF.Max(1, height - StripVerticalPadding);
         // Keep the same icon slot for every price in equally sized cells.
-        var icon = MathF.Max(1, MathF.Floor(MathF.Min(verticalRoom * 0.85f, width * 0.38f)));
+        var icon = MathF.Max(1, MathF.Floor(MathF.Min(verticalRoom * 0.85f, width * 0.30f)));
         var gap = MathF.Min(2, width * 0.1f);
         var textWidth = MathF.Max(textSize.X, 1);
         var targetScale = MathF.Min(Settings.PriceOverlaySettings.TextScale.Value, verticalRoom / MathF.Max(textSize.Y, 1));
         var scale = MathF.Min(targetScale, (width - icon - gap) / textWidth);
-        return (icon, gap, scale);
+        return (icon, scale);
     }
 
     private (Color Top, Color Bottom, Color Edge) PricePlateColors(int tier, Color background)
@@ -416,15 +430,15 @@ public partial class Main
         var border = style.PanelBorderColor.Value;
         if (tier == 3)
         {
-            background = Mix(background, style.ValuableTextColor, 0.08f);
-            border = Mix(border, style.ValuableTextColor, 0.6f);
+            var tint = Alpha(style.ValuableTextColor, background.A / 255f);
+            return (Mix(background, tint, 0.09f), background, Mix(border, style.ValuableTextColor, 0.70f));
         }
         else if (tier == 2)
         {
-            border = Mix(border, style.SemiValuableTextColor, 0.25f);
+            border = Mix(border, style.SemiValuableTextColor, 0.22f);
         }
 
-        return (background, background, border);
+        return (background, background, Alpha(border, tier == 1 ? 0.65f : 1f));
     }
 
     private void FillPricePlate(RectangleF rect, Color top, Color bottom)
@@ -444,7 +458,7 @@ public partial class Main
     /// <param name="textOverride">Replaces the tier text colour, used for the unit value hint</param>
     /// <param name="allowDivines">False for Divine Orbs</param>
     private void DrawPriceStrip(RectangleF itemBox, RectangleF strip, StashPriceOverlayLayout layout, double tierValue, double shownValue, Color? textOverride = null,
-        bool allowDivines = true, bool quad = false)
+        bool allowDivines = true, bool quad = false, bool canFrame = true)
     {
         if (strip.Width <= 2 || strip.Height <= 2) return;
 
@@ -456,7 +470,7 @@ public partial class Main
         var (top, bottom, edge) = PricePlateColors(tier, st.StripBackgroundColor);
         FillPricePlate(strip, top, bottom);
 
-        if (tier == 4 || st.OutlineAllPrices)
+        if (tier >= 3 || st.OutlineAllPrices)
         {
             if (inside)
             {
@@ -468,21 +482,20 @@ public partial class Main
             }
         }
 
-        if (tier == 4 && st.FrameExtraValuableItems) Graphics.DrawFrame(itemBox, edge, 1);
+        if (tier == 4 && canFrame && st.FrameExtraValuableItems) Graphics.DrawFrame(itemBox, edge, 1);
 
         var textColor = textOverride ?? TierTextColor(tier);
         var (text, inDivines, textSize) = StripText(shownValue, allowDivines, quad);
         var padding = quad ? MathF.Min(1, StripSidePadding(strip.Width)) : StripSidePadding(strip.Width);
         var available = strip.Width - padding * 2;
         if (quad && _quadDigits == default) _quadDigits = Graphics.MeasureText("888");
-        var (icon, gap, textScale) = quad
+        var (icon, textScale) = quad
             ? FitQuadStripPrice(available, strip.Height, _quadDigits, textSize.X)
             : FitStripPrice(available, strip.Height, textSize);
-        var x = strip.Left + padding;
-        DrawCurrencyMark(new Vector2(x + icon / 2f, strip.Center.Y), icon, inDivines, textColor);
-        x += icon + gap;
+        if (textScale <= 0) return;
+        DrawCurrencyMark(Snap(strip.Left + padding + icon / 2f, strip.Center.Y), icon, inDivines, textColor);
 
-        var textAt = Snap(x, strip.Center.Y - textSize.Y * textScale / 2f);
+        var textAt = Snap(strip.Right - padding - textSize.X * textScale, strip.Center.Y - textSize.Y * textScale / 2f);
         if (textScale != 1)
         {
             using (Graphics.SetTextScale(textScale)) Graphics.DrawText(text, textAt, textColor);
@@ -896,16 +909,11 @@ public partial class Main
     }
 
     /// <summary>
-    /// A plaque docked to a ground label: on its right, or on its left when the right side would cover another label
-    /// or another plaque more. A range is printed when the item can be one of several uniques.
+    /// A plaque docked to a ground label. A range is printed when the item can be one of several uniques.
     /// </summary>
-    /// <param name="obstacles">Labels and plaques already on the screen; the chosen place is added to it</param>
-    /// <returns>The plaque</returns>
-    private RectangleF DrawGroundPrice(RectangleF label, double minChaos, double maxChaos, bool allowDivines = true, List<RectangleF> obstacles = null)
+    private RectangleF DrawGroundPrice(RectangleF label, double minChaos, double maxChaos, bool allowDivines, GroundLabelSpace space)
     {
-        // on whole pixels: the labels move with the camera on fractions of a pixel, and the plaque's frame was blurred.
-        // The label as given stays the one told apart from the others among the obstacles
-        var ownLabel = label;
+        if (!double.IsFinite(minChaos) || !double.IsFinite(maxChaos) || maxChaos <= 0) return RectangleF.Empty;
         label = new RectangleF(MathF.Round(label.X), MathF.Round(label.Y), MathF.Round(label.Width), MathF.Round(label.Height));
         if (label.Width <= 0 || label.Height <= 4) return RectangleF.Empty;
         var st = Settings.StyleSettings;
@@ -924,9 +932,7 @@ public partial class Main
             var textHeight = Graphics.MeasureText("0").Y;
             var mark = Math.Min(MarkSizeFor(textHeight), label.Height - 4);
             var width = MathF.Ceiling(padX * 2 + SegmentsWidth(segments, mark, markGap, partGap));
-            var right = new RectangleF(label.Right - 1, label.Top, width, label.Height);
-            var left = new RectangleF(label.Left - width + 1, label.Top, width, label.Height);
-            var plaque = PickFreeSide(right, left, ownLabel, obstacles);
+            if (space.Dock(label, width) is not { } plaque) return RectangleF.Empty;
 
             var (top, bottom, edge) = PricePlateColors(tier, st.PanelBackgroundColor);
             FillPricePlate(plaque, top, bottom);
@@ -934,37 +940,61 @@ public partial class Main
             Graphics.DrawFrame(plaque, border, 1);
 
             DrawSegments(segments, plaque.Left + padX, plaque.Center.Y, mark, markGap, partGap, textColor, st.NormalTextColor);
-            obstacles?.Add(plaque);
             return plaque;
         }
     }
 
-    /// <summary>The side that covers the least of the other labels and plaques; the right one when it is free or nothing is better.</summary>
-    private static RectangleF PickFreeSide(RectangleF right, RectangleF left, RectangleF own, List<RectangleF> obstacles)
+    private sealed class GroundLabelSpace
     {
-        var display = ImGui.GetIO().DisplaySize;
-        if (obstacles == null || obstacles.Count == 0)
-            return right.Right > display.X && left.Left >= 0 ? left : right;
+        private const int BandHeight = 32;
+        private readonly Dictionary<int, List<RectangleF>> _bands = [];
+        private Vector2 _display;
 
-        float Covered(RectangleF candidate)
+        public void Reset(Vector2 display)
         {
-            // off the screen counts as fully covered
-            if (candidate.Left < 0 || candidate.Right > display.X) return float.MaxValue;
-            var total = 0f;
-            foreach (var other in obstacles)
-            {
-                if (other.Equals(own)) continue;
-                var w = Math.Min(candidate.Right, other.Right) - Math.Max(candidate.Left, other.Left);
-                var h = Math.Min(candidate.Bottom, other.Bottom) - Math.Max(candidate.Top, other.Top);
-                if (w > 0 && h > 0) total += w * h;
-            }
-
-            return total;
+            _display = display;
+            foreach (var band in _bands.Values) band.Clear();
         }
 
-        var onRight = Covered(right);
-        if (onRight <= 0) return right;
-        return Covered(left) < onRight ? left : right;
+        public void Reserve(RectangleF rect)
+        {
+            if (!IsDrawableRect(rect) || rect.Bottom <= 0 || rect.Top >= _display.Y || rect.Right <= 0 || rect.Left >= _display.X) return;
+            var first = (int)(MathF.Max(0, rect.Top) / BandHeight);
+            var last = (int)(MathF.Min(rect.Bottom, _display.Y) / BandHeight);
+            for (var band = first; band <= last; band++)
+            {
+                if (!_bands.TryGetValue(band, out var row)) _bands.Add(band, row = []);
+                row.Add(rect);
+            }
+        }
+
+        public RectangleF? Dock(RectangleF label, float width)
+        {
+            var plaque = new RectangleF(label.Right + 1, label.Top, width, label.Height);
+            if (!IsFree(plaque))
+            {
+                plaque.X = label.Left - width - 1;
+                if (!IsFree(plaque)) return null;
+            }
+
+            Reserve(plaque);
+            return plaque;
+        }
+
+        private bool IsFree(RectangleF candidate)
+        {
+            if (!IsDrawableRect(candidate) || candidate.Left < 0 || candidate.Top < 0 ||
+                candidate.Right > _display.X || candidate.Bottom > _display.Y) return false;
+            var last = (int)(candidate.Bottom / BandHeight);
+            for (var band = (int)(candidate.Top / BandHeight); band <= last; band++)
+            {
+                if (!_bands.TryGetValue(band, out var row)) continue;
+                foreach (var rect in row)
+                    if (candidate.Intersects(rect)) return false;
+            }
+
+            return true;
+        }
     }
 
     #endregion

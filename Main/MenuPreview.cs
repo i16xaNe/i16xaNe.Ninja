@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.Numerics;
 using Color = SharpDX.Color;
+using RectangleF = SharpDX.RectangleF;
 
 namespace i16xaNe.Ninja;
 
@@ -14,7 +15,9 @@ namespace i16xaNe.Ninja;
 /// </summary>
 public partial class Main
 {
-    private static bool HasMenuPreview(string pageId) => pageId is "prices" or "ground" or "alerts" or "look";
+    private int _pricePreviewContext;
+
+    private static bool HasMenuPreview(string pageId) => pageId is "prices" or "ground" or "alerts" or "look" or "windows";
 
     private void DrawMenuPreview(string pageId, bool showTitle = true)
     {
@@ -23,14 +26,22 @@ public partial class Main
 
         if (showTitle) MenuColoredText(MenuTheme.Accent, T("Live preview", "Предпросмотр"));
 
-        if (pageId is "prices" or "look")
+        if (pageId is "prices" or "look" or "windows")
         {
-            PreviewCaption(T("Price on an item", "Цена на предмете"));
-            DrawCellsPreview(width);
-            PreviewCaption(T("Quad stash", "Вкладка Quad"));
-            DrawCellsPreview(width, quad: true);
-            PreviewCaption(T("Price colour by value, chaos", "Цвет цены по стоимости, хаос"));
-            DrawLevelsPreview(width);
+            if (pageId == "windows")
+            {
+                PreviewCaption(T("Ritual", "Ритуал"));
+                DrawCellsPreview(width, 2);
+            }
+            else
+            {
+                var selected = MenuTheme.Segmented("##pricePreviewContext",
+                    [T("Backpack", "Рюкзак"), "Quad", T("Ritual", "Ритуал"), T("Stash", "Тайник")], _pricePreviewContext, width);
+                if (selected >= 0) _pricePreviewContext = selected;
+                DrawCellsPreview(width, _pricePreviewContext);
+                PreviewCaption(T("Price colour by value, chaos", "Цвет цены по стоимости, хаос"));
+                DrawLevelsPreview(width);
+            }
         }
 
         if (pageId is "ground" or "look")
@@ -371,8 +382,20 @@ public partial class Main
     }
 
     /// <summary>A cheap, a valuable and an extra valuable item, picked by the value levels, with their price strips.</summary>
-    private void DrawCellsPreview(float width, bool quad = false)
+    private void DrawCellsPreview(float width, int context)
     {
+        var quad = context == 1;
+        var ritual = context == 2;
+        var stash = Settings.StashValueSettings;
+        var layout = context switch
+        {
+            1 => stash.GetPriceOverlayLayout(ExileCore.Shared.Enums.InventoryType.QuadStash),
+            2 => TopInsideLayout,
+            3 => stash.GetPriceOverlayLayout(_stashTabType),
+            _ => BottomInsideLayout,
+        };
+        var show = layout.Enabled && (context != 0 || Settings.InventoryValueSettings.ShowItemPrices.Value) &&
+                   (!ritual || Settings.LeagueSpecificSettings.ShowRitualWindowPrices.Value);
         var (ordinary, valuable, extra) = PreviewPriceExamples();
         if (quad) ordinary = Math.Min(ordinary, 9.7);
         var cells = new (double Chaos, Color Art)[]
@@ -382,43 +405,57 @@ public partial class Main
 
         var gap = quad ? 1f : MathF.Min(14, width * 0.06f);
         var cell = MathF.Min(quad ? 35 : 62, (width - gap * 2) / 3);
+        var stripHeight = PriceStripHeight(ImGui.GetTextLineHeight());
+        if (quad) stripHeight = MathF.Min(QuadStripHeight(cell), stripHeight);
+        var outside = show && Settings.PriceOverlaySettings.Show && layout.Edge == PriceOverlayEdge.Outside ? stripHeight + 3 : 0;
         var origin = ImGui.GetCursorScreenPos();
         var drawList = ImGui.GetWindowDrawList();
         var x = MathF.Round(origin.X + (width - (cell * 3 + gap * 2)) / 2f);
-        var y = origin.Y + 4;
+        var y = origin.Y + 4 + (layout.Vertical == PriceOverlayVertical.Top ? outside : 0);
         foreach (var (chaos, art) in cells)
         {
-            PvCell(drawList, new Vector2(x, y), cell, chaos, art, quad);
+            PvCell(drawList, new Vector2(x, y), cell, chaos, art, layout, stripHeight, show, quad, ritual);
             x += cell + gap;
         }
 
-        ImGui.Dummy(new Vector2(width, cell + 10));
+        ImGui.Dummy(new Vector2(width, cell + 10 + outside));
     }
 
-    private void PvCell(ImDrawListPtr drawList, Vector2 at, float size, double chaos, Color art, bool quad = false)
+    private void PvCell(ImDrawListPtr drawList, Vector2 at, float size, double chaos, Color art,
+        StashPriceOverlayLayout layout, float stripHeight, bool show, bool quad, bool ritual)
     {
         var st = Settings.StyleSettings;
         var min = at;
         var max = at + new Vector2(size);
         drawList.AddRectFilled(min, max, ToU32(new Color(12, 11, 9)));
         PvFrame(drawList, min, max, new Color(42, 37, 30));
-        var artCenter = new Vector2(min.X + size / 2f, min.Y + size * 0.4f);
+        var artCenter = new Vector2(min.X + size / 2f, min.Y + size * (ritual ? 0.54f : 0.4f));
         drawList.AddCircleFilled(artCenter, size * 0.24f, ToU32(Alpha(art, 0.85f)), 24);
         drawList.AddCircleFilled(artCenter - new Vector2(size * 0.06f), size * 0.08f, ToU32(Alpha(Color.White, 0.35f)), 12);
+        if (ritual)
+            PvText(drawList, new Vector2(min.X + 4, max.Y - ImGui.GetTextLineHeight() * 0.8f), "1 250", new Color(190, 158, 217), 0.7f);
 
         // no strip where the overlay draws none: switched off, or a cheap item while cheap ones are hidden
         var overlay = Settings.PriceOverlaySettings;
-        if (!overlay.Show || overlay.ShowAboveMinValueOnly && overlay.MinValueForDisplay >= chaos) return;
+        if (!show || !overlay.Show || !ShouldDrawItemPrice(chaos)) return;
 
         var tier = GetPriceTier(chaos);
-        var stripHeight = MathF.Min(quad ? QuadStripHeight(size) : size, PriceStripHeight(ImGui.GetTextLineHeight()));
-        var stripMin = new Vector2(min.X, max.Y - stripHeight);
-        var stripMax = max;
+        var strip = ItemStripBounds(new RectangleF(min.X, min.Y, size, size), size, stripHeight, layout, quad);
+        if (strip.Height <= 2) return;
+        var stripMin = new Vector2(strip.Left, strip.Top);
+        var stripMax = new Vector2(strip.Right, strip.Bottom);
 
         var (top, bottom, edge) = PricePlateColors(tier, st.StripBackgroundColor);
         PvFillVertical(drawList, stripMin, stripMax, top, bottom);
-        if (tier == 4 || st.OutlineAllPrices)
-            drawList.AddRectFilled(stripMin, new Vector2(stripMax.X, stripMin.Y + 1), ToU32(edge));
+        if (tier >= 3 || st.OutlineAllPrices)
+        {
+            if (layout.Edge == PriceOverlayEdge.Outside) PvFrame(drawList, stripMin, stripMax, edge);
+            else
+            {
+                var edgeY = layout.Vertical == PriceOverlayVertical.Bottom ? strip.Top : strip.Bottom - 1;
+                drawList.AddRectFilled(new Vector2(strip.Left, edgeY), new Vector2(strip.Right, edgeY + 1), ToU32(edge));
+            }
+        }
         if (tier == 4 && st.FrameExtraValuableItems) PvFrame(drawList, min, max, edge);
 
         var textColor = TierTextColor(tier);
@@ -427,15 +464,14 @@ public partial class Main
         var textSize = ImGui.CalcTextSize(text);
         var padding = quad ? MathF.Min(1, StripSidePadding(size)) : StripSidePadding(size);
         var available = size - padding * 2;
-        var (icon, gap, textScale) = quad
-            ? FitQuadStripPrice(available, stripHeight, ImGui.CalcTextSize("888"), textSize.X)
-            : FitStripPrice(available, stripHeight, textSize);
+        var (icon, textScale) = quad
+            ? FitQuadStripPrice(available, strip.Height, ImGui.CalcTextSize("888"), textSize.X)
+            : FitStripPrice(available, strip.Height, textSize);
         var centerY = (stripMin.Y + stripMax.Y) / 2f;
         var x = min.X + padding;
         PvMark(drawList, new Vector2(x + icon / 2f, centerY), icon, inDivines, textColor);
-        x += icon + gap;
 
-        PvText(drawList, new Vector2(x, centerY - textSize.Y * textScale / 2f), text, textColor, textScale);
+        PvText(drawList, Snap(strip.Right - padding - textSize.X * textScale, centerY - textSize.Y * textScale / 2f), text, textColor, textScale);
     }
 
     #endregion
@@ -470,7 +506,7 @@ public partial class Main
         var mark = Math.Min(MarkSizeFor(textHeight), labelHeight - 4);
         var plaqueWidth = priced ? MathF.Ceiling(padX * 2 + PvSegmentsWidth(segments, scale, mark, markGap, partGap)) : 0f;
 
-        var total = labelWidth + (priced ? plaqueWidth - 1 : 0);
+        var total = labelWidth + (priced ? plaqueWidth + 1 : 0);
         var fit = MathF.Min(1, (width - 20) / total);
         var highlight = unique && ground.HighlightBestDrop && maxChaos >= Threshold(ground.HighlightFrom);
         var topPad = highlight ? 13 : 3;
@@ -485,7 +521,7 @@ public partial class Main
 
         if (priced)
         {
-            var plaqueMin = new Vector2(labelMax.X - fit, labelMin.Y);
+            var plaqueMin = new Vector2(labelMax.X + fit, labelMin.Y);
             var plaqueMax = plaqueMin + new Vector2(plaqueWidth, labelHeight) * fit;
             var centerY = (plaqueMin.Y + plaqueMax.Y) / 2f;
             var (top, bottom, edge) = PricePlateColors(tier, st.PanelBackgroundColor);

@@ -1,4 +1,6 @@
 using ExileCore.PoEMemory;
+using ExileCore.PoEMemory.Elements;
+using ExileCore.PoEMemory.Elements.InventoryElements;
 using ExileCore.PoEMemory.MemoryObjects;
 using ExileCore.Shared.Enums;
 using ExileCore.Shared.Helpers;
@@ -512,6 +514,7 @@ public partial class Main
         {
             var key = _openLeagueWindow.Key;
             if (LeagueWindowWanted(key) && ReadOrDefault(() => window.IsVisible)) return (window, LeagueWindowTitle(key), key);
+            _windowItemCache.Remove(key);
             _openLeagueWindow = default;
         }
         else if (now - _openLeagueWindow.At < 150)
@@ -521,8 +524,6 @@ public partial class Main
 
         var found = FindOpenLeagueWindow();
         _openLeagueWindow = (now, found?.Window, found?.Key);
-        // a window just opened: its items are read at once, not at the next refresh
-        if (found != null) _forceItemRefresh = true;
         return found is { } open ? (open.Window, LeagueWindowTitle(open.Key), open.Key) : null;
     }
 
@@ -535,6 +536,7 @@ public partial class Main
             "ritual" => league.ShowRitualWindowPrices,
             "kingsmarch" => league.ShowVillageRewardWindowPrices,
             "mercenary" => league.ShowMercenaryInventoryPrices,
+            "voyage" => league.ShowVoyageWindowPrices,
             "vendor" => league.ShowPurchaseWindowPrices,
             _ => false,
         };
@@ -546,6 +548,7 @@ public partial class Main
         "ritual" => _labels.Ritual,
         "kingsmarch" => _labels.Kingsmarch,
         "mercenary" => _labels.Mercenary,
+        "voyage" => _labels == StyleLabels.Russian ? "НАГРАДЫ ЭКСПЕДИЦИИ В МОРЕ" : "VOYAGE REWARDS",
         _ => _labels.Vendor,
     };
 
@@ -554,42 +557,80 @@ public partial class Main
     {
         var ui = GameController.IngameState.IngameUi;
         (Element, string)? Check(string key, Func<Element> window) =>
-            LeagueWindowWanted(key) && ReadOrDefault(window) is { } found && ReadOrDefault(() => found.IsVisible) ? (found, key) : null;
+            LeagueWindowWanted(key) && ReadOrDefault(window) is { Address: not 0 } found && ReadOrDefault(() => found.IsVisible) ? (found, key) : null;
 
         return Check("trapped", () => ui.TrappedStashWindow) ??
                Check("ritual", () => ui.RitualWindow) ??
                Check("kingsmarch", () => ui.VillageRewardWindow) ??
                Check("mercenary", () => ui.MercenaryEncounterWindow) ??
+               Check("voyage", () => ui.VoyageRewardWindow) ??
                Check("vendor", () => ui.PurchaseWindow);
     }
 
-    private (List<CustomItem> Source, int Count, List<CustomItem> Priced, double Total, List<CustomItem> Top, RectangleF Grid) _leaguePanel;
+    private void DrawLeagueWindowPrices()
+    {
+        if (!Settings.LeagueSpecificSettings.ShowWindowTotals && !Settings.PriceOverlaySettings.Show)
+        {
+            if (_openLeagueWindow.Key is { } last) _windowItemCache.Remove(last);
+            _openLeagueWindow = default;
+            return;
+        }
+
+        if (GetOpenLeagueWindow() is not { } open) return;
+        var (window, title, key) = open;
+        var tabs = window switch
+        {
+            VillageRewardWindow village => village.TabContainer,
+            PurchaseWindow vendor => vendor.TabContainer,
+            VoyageRewardWindow voyage => voyage.ItemContainer,
+            _ => null,
+        };
+        var stash = tabs?.VisibleStash;
+        var inventory = window is RitualWindow ritual ? ritual.InventoryElement : stash;
+        var view = new WindowView(window.Address, inventory?.Address ?? 0, tabs?.VisibleStashIndex ?? 0,
+            ReadOrDefault(() => stash?.NestedVisibleInventoryIndex) ?? -1);
+        IEnumerable<NormalInventoryItem> Cells() => window switch
+        {
+            TrappedStashWindow trapped => trapped.Items,
+            RitualWindow ritualWindow => ritualWindow.Items,
+            MercenaryEncounterWindow mercenary => mercenary.Inventories?.SelectMany(inv =>
+                ReadOrDefault(() => inv?.VisibleInventoryItems) ?? []),
+            _ => stash?.VisibleInventoryItems,
+        };
+
+        var items = CachedVisibleItems(key, view, Cells);
+        DrawLeagueWindowPanel(window, title, key, items);
+        if (!StripsAllowed) return;
+        var bounds = ReadOrDefault(() => inventory?.GetClientRectCache ?? window.GetClientRectCache);
+        var area = IsWindowSized(bounds) ? bounds : (RectangleF?)null;
+        // The game's tribute cost sits at the bottom of the Ritual reward.
+        DrawWindowItemPrices(items, area, key == "ritual" ? TopInsideLayout : BottomInsideLayout);
+    }
+
+    private (List<CustomItem> Source, double Total, List<CustomItem> Top, RectangleF Grid) _leaguePanel;
 
     /// <summary>The summary panel of a league or vendor window: its name, what the offered items are worth, the most valuable of them.</summary>
     private void DrawLeagueWindowPanel(Element window, string title, string key, List<CustomItem> items)
     {
         if (!Settings.LeagueSpecificSettings.ShowWindowTotals) return;
 
-        // the items are read anew every refresh (a new FormattedItemList); until then, and while as many of them are on
-        // screen, the sums and the top are kept
-        if (!ReferenceEquals(_leaguePanel.Source, FormattedItemList) || _leaguePanel.Count != items.Count)
+        if (!ReferenceEquals(_leaguePanel.Source, items))
         {
-            var fresh = items.Where(x => x.ItemType != ItemTypes.None && x.Element != null).ToList();
-
             // the grid that holds the items, for a window that is no window sized rectangle itself: worked out with the
             // items, not every frame from the parents of every item
             var grid = default(RectangleF);
-            foreach (var item in fresh)
+            foreach (var item in items)
             {
                 var parentRect = ReadOrDefault(() => item.Element.Parent?.GetClientRectCache ?? item.Element.GetClientRectCache);
                 if (parentRect.Width <= 0 || parentRect.Height <= 0) continue;
                 grid = grid.Width > 0 ? RectangleF.Union(grid, parentRect) : parentRect;
             }
 
-            _leaguePanel = (FormattedItemList, items.Count, fresh, fresh.Sum(x => x.PriceData.MinChaosValue), GetTopValueItems(fresh).Take(3).ToList(), grid);
+            _leaguePanel = (items, items.Where(x => x.PriceData.MinChaosValue > 0 && double.IsFinite(x.PriceData.MinChaosValue))
+                .Sum(x => x.PriceData.MinChaosValue), GetTopValueItems(items).Take(3).ToList(), grid);
         }
 
-        var (_, _, _, total, top, gridRect) = _leaguePanel;
+        var (_, total, top, gridRect) = _leaguePanel;
         if (total <= 0) return;
 
         var windowRect = window?.GetClientRectCache ?? default;
@@ -620,6 +661,7 @@ public partial class Main
         public List<CustomItem> LastItems = [];
         public double NextReward;
         public double LastReward;
+        public (CollectiveApiData Data, bool[] Rules) PriceSource;
 
         /// <summary>Priced reward items in the window's cells, for the price strips.</summary>
         public List<CustomItem> Shown = [];
@@ -687,11 +729,12 @@ public partial class Main
         }
         else
         {
+            var reopened = _ultimatumHiddenSince != 0;
             _ultimatumHiddenSince = 0;
             // the window is read twice a second while the modifier choice is shown, every two seconds during a wave (nothing
             // in it changes then); the strips are drawn every frame from that read
             var interval = _ultimatumState is { ChoicesShown: false } ? 2000 : 500;
-            if (_ultimatumState == null || _ultimatumTimer.ElapsedMilliseconds > interval)
+            if (reopened || _ultimatumState == null || _ultimatumState.PriceSource != PriceSource || _ultimatumTimer.ElapsedMilliseconds > interval)
             {
                 _ultimatumState = ReadUltimatumState(panel, _ultimatumState);
                 _ultimatumTimer.Restart();
@@ -700,7 +743,7 @@ public partial class Main
 
         var state = _ultimatumState;
         // the cells of a window that reads as closed may be gone: no strips then, only the panel
-        if (visible && Settings.PriceOverlaySettings.Show)
+        if (visible && StripsAllowed)
         {
             foreach (var item in state.Shown)
             {
@@ -779,19 +822,26 @@ public partial class Main
     /// The priced items of one inventory of the Ultimatum window and whether it is on screen; null when it cannot be read
     /// (an inventory that is there but empty is an empty list).
     /// </summary>
-    private (List<CustomItem> Items, bool Visible)? PricedItemsOf(string part, Func<VendorInventory> inventory)
+    private (List<CustomItem> Items, bool Visible)? PricedItemsOf(string part, Func<VendorInventory> inventory,
+        Func<NormalInventoryItem> fallback = null)
     {
-        if (!TryReadUltimatumPart(part, () =>
+        if (TryReadUltimatumPart(part, () =>
             {
                 var found = inventory();
                 if (found is not { Address: not 0 }) return (Cells: null, Visible: false);
                 return (Cells: found.VisibleInventoryItems?.Where(x => x != null).ToList(), Visible: found.IsVisible);
-            }, out var read) || read.Cells == null)
+            }, out var read) && read.Cells is { Count: > 0 })
         {
-            return null;
+            return (GetValue(FormatItems(read.Cells)), read.Visible);
         }
 
-        return (GetValue(FormatItems(read.Cells)), read.Visible);
+        if (fallback != null && ReadOrDefault(fallback) is { Address: not 0 } cell &&
+            GetValue(FormatItems([cell])) is { Count: > 0 } items)
+        {
+            return (items, ReadOrDefault(() => cell.IsVisible));
+        }
+
+        return read.Cells != null ? ([], read.Visible) : null;
     }
 
     /// <summary>The "3/10" round text of the window, found once and kept while it still reads as a round.</summary>
@@ -937,7 +987,7 @@ public partial class Main
     /// </summary>
     private UltimatumState ReadUltimatumState(ExileCore.PoEMemory.Elements.UltimatumPanel panel, UltimatumState previous)
     {
-        var state = new UltimatumState { Anchor = UltimatumAnchor(panel) };
+        var state = new UltimatumState { Anchor = UltimatumAnchor(panel), PriceSource = PriceSource };
         if (!IsWindowSized(state.Anchor) && previous != null) state.Anchor = previous.Anchor;
         // a choice that cannot be read counts as shown: the window is then read as often as before
         state.ChoicesShown = !TryReadUltimatumPart("choices", () => panel.ChoicesPanel is { IsVisible: true }, out var choicesShown) || choicesShown;
@@ -959,8 +1009,10 @@ public partial class Main
         }
 
         // the next and the final reward
-        state.NextItems = PricedItemsOf("next", () => panel.NextRewardInventory)?.Items ?? previous?.NextItems ?? [];
-        state.LastItems = PricedItemsOf("last", () => panel.LastRewardInventory)?.Items ?? previous?.LastItems ?? [];
+        var nextView = PricedItemsOf("next", () => panel.NextRewardInventory, () => panel.NextRewardItem);
+        var lastView = PricedItemsOf("last", () => panel.LastRewardInventory, () => panel.LastRewardItem);
+        state.NextItems = nextView?.Items ?? previous?.NextItems ?? [];
+        state.LastItems = lastView?.Items ?? previous?.LastItems ?? [];
 
         // the earned rewards: from the server first, it knows them whether their window is open or not. Its inventory is
         // found among all the NPC inventories (each asked for its type) once, looked for again every few seconds, and its
@@ -1003,13 +1055,21 @@ public partial class Main
         state.EarnedItems = earned ?? [];
 
         // the reward cells on screen: the earned rewards when that view is open, the next and the final reward otherwise
-        var shown = earnedView is { Visible: true, Items.Count: > 0 } open ? open.Items : state.NextItems.Concat(state.LastItems);
+        var shown = earnedView is { Visible: true } open
+            ? open.Items
+            : (nextView is { Visible: true } next ? next.Items : []).Concat(lastView is { Visible: true } last ? last.Items : []);
         state.Shown = shown.Where(x => x.PriceData.MinChaosValue > 0).ToList();
         foreach (var item in state.Shown)
         {
             item.CellRect = item.Element == null ? default : ReadOrDefault(() => item.Element.GetClientRect());
         }
 
+        if (previous?.PriceSource != state.PriceSource)
+        {
+            GetValue(state.EarnedItems);
+            GetValue(state.NextItems);
+            GetValue(state.LastItems);
+        }
         state.Earned = state.EarnedItems.Sum(x => x.PriceData.MinChaosValue);
         state.EarnedTop = GetTopValueItems(state.EarnedItems).Take(3).ToList();
         state.NextReward = state.NextItems.Sum(x => x.PriceData.MinChaosValue);
