@@ -14,38 +14,36 @@ namespace i16xaNe.Ninja;
 /// </summary>
 public partial class Main
 {
-    private void DrawMenuPreview()
+    private static bool HasMenuPreview(string pageId) => pageId is "prices" or "ground" or "alerts" or "look";
+
+    private void DrawMenuPreview(string pageId, bool showTitle = true)
     {
         var width = ImGui.GetContentRegionAvail().X;
+        if (width <= 36) return;
 
-        MenuTheme.Spaced(ImGui.GetWindowDrawList(), T("PREVIEW", "ПРЕДПРОСМОТР"), ImGui.GetCursorScreenPos(), MenuTheme.TextDim);
-        ImGui.Dummy(new Vector2(1, ImGui.GetTextLineHeight() + 18));
+        if (showTitle) MenuColoredText(MenuTheme.Accent, T("Live preview", "Предпросмотр"));
 
-        PreviewCaption(T("Drop alert", "Уведомление о дропе"));
-        DrawAlertPreview(width);
+        if (pageId is "prices" or "look")
+        {
+            PreviewCaption(T("Price on an item", "Цена на предмете"));
+            DrawCellsPreview(width);
+            PreviewCaption(T("Quad stash", "Вкладка Quad"));
+            DrawCellsPreview(width, quad: true);
+            PreviewCaption(T("Price colour by value, chaos", "Цвет цены по стоимости, хаос"));
+            DrawLevelsPreview(width);
+        }
 
-        PreviewCaption(T("Price on an item", "Цена на предмете"));
-        DrawCellsPreview(width);
+        if (pageId is "ground" or "look")
+        {
+            PreviewCaption(T("Ground label", "Подпись предмета на земле"));
+            DrawGroundPreview(width);
+        }
 
-        PreviewCaption(T("On the ground", "На земле"));
-        DrawGroundPreview(width);
-
-        PreviewCaption(T("Price colour by value, chaos", "Цвет цены по стоимости, хаос"));
-        DrawLevelsPreview(width);
-
-        // the hint in a dashed box, as in the other i16xaNe plugins
-        ImGui.Dummy(new Vector2(1, 10));
-        var hint = T(
-            "The examples change with the settings at once. A real alert can be shown in the game from the Alerts page.",
-            "Примеры сразу меняются вместе с настройками. Настоящее уведомление можно показать в игре в разделе «Уведомления».");
-        var lines = MenuTheme.Wrap(hint, width - 32);
-        var line = ImGui.GetTextLineHeightWithSpacing();
-        var min = ImGui.GetCursorScreenPos();
-        var max = min + new Vector2(width, lines.Length * line + 26);
-        var dl = ImGui.GetWindowDrawList();
-        MenuTheme.DashedRect(dl, min, max, MenuTheme.SegmentBorder);
-        for (var i = 0; i < lines.Length; i++) dl.AddText(min + new Vector2(16, 13 + i * line), MenuTheme.U32(MenuTheme.TextDim), lines[i]);
-        ImGui.Dummy(max - min + new Vector2(0, 4));
+        if (pageId is "alerts" or "look")
+        {
+            PreviewCaption(T("Drop alert", "Уведомление о дропе"));
+            DrawAlertPreview(width);
+        }
     }
 
     private static void PreviewCaption(string text)
@@ -54,7 +52,14 @@ public partial class Main
         MenuColoredText(MenuTheme.TextDim, text);
     }
 
-    private double PreviewDivine => _divineValue > 0 ? _divineValue : 200;
+    private double PreviewDivine
+    {
+        get
+        {
+            var divine = DivinePrice;
+            return divine > 0 ? divine : 200;
+        }
+    }
 
     #region Drawing
 
@@ -84,14 +89,14 @@ public partial class Main
     {
         var icon = divine ? _divineIcon : _chaosIcon;
         var half = size / 2f;
-        center = new Vector2(MathF.Round(center.X), MathF.Round(center.Y));
         if (icon.Ready)
         {
-            drawList.AddImage(icon.Texture, center - new Vector2(half), center + new Vector2(half));
+            var min = Snap(center.X - half, center.Y - half);
+            drawList.AddImage(icon.Texture, min, min + new Vector2(size));
         }
         else if (divine)
         {
-            MenuDiamond(drawList, center, size + 1, fallback);
+            MenuDiamond(drawList, center, size, fallback);
         }
         else
         {
@@ -99,20 +104,20 @@ public partial class Main
         }
     }
 
-    private static float PvSegmentsWidth(List<PriceSegment> segments, float scale, float mark, bool marks, float markGap, float partGap)
+    private static float PvSegmentsWidth(List<PriceSegment> segments, float scale, float mark, float markGap, float partGap)
     {
         var width = 0f;
         for (var i = 0; i < segments.Count; i++)
         {
             if (i > 0) width += partGap;
-            if (marks && segments[i].Divine != null) width += mark + markGap;
+            if (segments[i].Divine != null) width += mark + markGap;
             width += MenuTheme.Measure(segments[i].Text, scale).X;
         }
 
         return width;
     }
 
-    private void PvSegments(ImDrawListPtr drawList, List<PriceSegment> segments, float x, float centerY, float scale, float mark, bool marks,
+    private void PvSegments(ImDrawListPtr drawList, List<PriceSegment> segments, float x, float centerY, float scale, float mark,
         float markGap, float partGap, Color color, Color separatorColor, bool skipMarks = false)
     {
         var textHeight = MenuTheme.Measure("0", scale).Y;
@@ -120,7 +125,7 @@ public partial class Main
         {
             if (i > 0) x += partGap;
             var segment = segments[i];
-            if (marks && segment.Divine is { } divine)
+            if (segment.Divine is { } divine)
             {
                 if (!skipMarks) PvMark(drawList, new Vector2(x + mark / 2f, centerY), mark, divine, color);
                 x += mark + markGap;
@@ -164,11 +169,12 @@ public partial class Main
     private void DrawAlertPreview(float width)
     {
         var alerts = Settings.DropAlertSettings;
-        var price = 139 * PreviewDivine;
+        var divine = PreviewDivine;
+        var price = 139 * divine;
         var name = ToLocalName("Mageblood");
         // the colours by value are the real alert's
         var (tier, tierColor, border, _) = AlertLook(new DropAlert { MaxChaos = price });
-        var look = new PvAlertLook(name, PriceSegments(price, price, true, letters: false), tier, tierColor, border);
+        var look = new PvAlertLook(name, PriceSegments(price, price, true, sampleDivine: divine), tier, tierColor, border);
 
         // the size setting as it is, shrunk only when the alert would not fit the pane
         var scale = Math.Clamp(alerts.Scale.Value, 0.5f, 3f);
@@ -217,7 +223,7 @@ public partial class Main
         float padX = 12 * s, arrowArea = 16 * s, nameGap = 26 * s, markGap = 5 * s, partGap = 6 * s, arrowGap = 8 * s;
         var nameSize = MenuTheme.Measure(look.Name, scale);
         var mark = Math.Min(MarkSizeFor(nameSize.Y), nameSize.Y + 6 * s);
-        var priceWidth = PvSegmentsWidth(look.Segments, scale, mark, true, markGap, partGap);
+        var priceWidth = PvSegmentsWidth(look.Segments, scale, mark, markGap, partGap);
         var height = MathF.Round(nameSize.Y + 12 * s);
         var width = MathF.Round(Math.Max(280 * s, padX * 2 + arrowArea + arrowGap + nameSize.X + nameGap + priceWidth));
         if (!draw) return new Vector2(width, height);
@@ -235,7 +241,7 @@ public partial class Main
         PvArrow(drawList, new Vector2(min.X + padX + arrowArea / 2f, centerY), s, look.TierColor);
         PvText(drawList, new Vector2(min.X + padX + arrowArea + arrowGap, centerY - nameSize.Y / 2f), look.Name,
             Mix(st.NormalTextColor, st.SemiValuableTextColor, 0.75f), scale);
-        PvSegments(drawList, look.Segments, max.X - padX - priceWidth, centerY, scale, mark, true, markGap, partGap, look.TierColor, st.NormalTextColor);
+        PvSegments(drawList, look.Segments, max.X - padX - priceWidth, centerY, scale, mark, markGap, partGap, look.TierColor, st.NormalTextColor);
         return new Vector2(width, height);
     }
 
@@ -247,7 +253,7 @@ public partial class Main
         var nameSize = MenuTheme.Measure(look.Name, nameScale);
         var priceHeight = MenuTheme.Measure("0", priceScale).Y;
         var mark = Math.Min(MarkSizeFor(priceHeight), priceHeight + 4 * s);
-        var priceWidth = PvSegmentsWidth(look.Segments, priceScale, mark, true, markGap, partGap);
+        var priceWidth = PvSegmentsWidth(look.Segments, priceScale, mark, markGap, partGap);
         var width = MathF.Round(Math.Max(300 * s, padX * 2 + Math.Max(arrowArea + arrowGap + nameSize.X, priceWidth)));
         var height = MathF.Round(padY * 2 + nameSize.Y + lineGap + Math.Max(priceHeight, mark));
         if (!draw) return new Vector2(width, height);
@@ -277,7 +283,7 @@ public partial class Main
         PvArrow(drawList, new Vector2(nameLeft + arrowArea / 2f, nameTop + nameSize.Y / 2f), s, look.TierColor);
         PvText(drawList, new Vector2(nameLeft + arrowArea + arrowGap, nameTop), look.Name, Mix(st.NormalTextColor, st.SemiValuableTextColor, 0.6f), nameScale);
         var priceCenterY = nameTop + nameSize.Y + lineGap + Math.Max(priceHeight, mark) / 2f;
-        PvSegments(drawList, look.Segments, centerX - priceWidth / 2f, priceCenterY, priceScale, mark, true, markGap, partGap, look.TierColor, st.NormalTextColor);
+        PvSegments(drawList, look.Segments, centerX - priceWidth / 2f, priceCenterY, priceScale, mark, markGap, partGap, look.TierColor, st.NormalTextColor);
         return new Vector2(width, height);
     }
 
@@ -288,7 +294,7 @@ public partial class Main
         float padX = 8 * s, markGap = 4 * s, partGap = 5 * s, nameGap = 9 * s, arrowGap = 6 * s, arrowArea = 12 * s;
         var nameSize = MenuTheme.Measure(look.Name, scale);
         var mark = Math.Min(MarkSizeFor(nameSize.Y), nameSize.Y + 2 * s);
-        var priceWidth = PvSegmentsWidth(look.Segments, scale, mark, true, markGap, partGap);
+        var priceWidth = PvSegmentsWidth(look.Segments, scale, mark, markGap, partGap);
         var height = MathF.Round(nameSize.Y + 6 * s);
         var width = MathF.Round(padX * 2 + priceWidth + nameGap + nameSize.X + arrowGap + arrowArea);
         if (!draw) return new Vector2(width, height);
@@ -302,7 +308,7 @@ public partial class Main
         drawList.AddRectFilled(min + Vector2.One, new Vector2(min.X + 1 + MathF.Max(2, MathF.Round(2 * s)), max.Y - 1), ToU32(look.TierColor));
 
         var x = min.X + padX;
-        PvSegments(drawList, look.Segments, x, centerY, scale, mark, true, markGap, partGap, look.TierColor, st.NormalTextColor);
+        PvSegments(drawList, look.Segments, x, centerY, scale, mark, markGap, partGap, look.TierColor, st.NormalTextColor);
         x += priceWidth + nameGap;
         PvText(drawList, new Vector2(x, centerY - nameSize.Y / 2f), look.Name, Mix(st.NormalTextColor, st.SemiValuableTextColor, 0.5f), scale);
         x += nameSize.X + arrowGap;
@@ -317,7 +323,7 @@ public partial class Main
         float markGap = 5 * s, partGap = 6 * s, gap = 10 * s, arrowArea = 14 * s, shadowReach = 40 * s;
         var nameSize = MenuTheme.Measure(look.Name, scale);
         var mark = Math.Min(MarkSizeFor(nameSize.Y), nameSize.Y + 2 * s);
-        var priceWidth = PvSegmentsWidth(look.Segments, scale, mark, true, markGap, partGap);
+        var priceWidth = PvSegmentsWidth(look.Segments, scale, mark, markGap, partGap);
         var width = MathF.Round(arrowArea + gap + nameSize.X + gap + priceWidth);
         var height = MathF.Round(nameSize.Y + 4 * s);
         if (!draw) return new Vector2(width, height);
@@ -346,8 +352,8 @@ public partial class Main
 
         PvText(drawList, new Vector2(x, nameY), look.Name, Mix(st.NormalTextColor, st.SemiValuableTextColor, 0.8f), scale);
         x += nameSize.X + gap;
-        PvSegments(drawList, look.Segments, x + stroke, centerY + stroke, scale, mark, true, markGap, partGap, outline, outline, skipMarks: true);
-        PvSegments(drawList, look.Segments, x, centerY, scale, mark, true, markGap, partGap, look.TierColor, st.NormalTextColor);
+        PvSegments(drawList, look.Segments, x + stroke, centerY + stroke, scale, mark, markGap, partGap, outline, outline, skipMarks: true);
+        PvSegments(drawList, look.Segments, x, centerY, scale, mark, markGap, partGap, look.TierColor, st.NormalTextColor);
         return new Vector2(width, height);
     }
 
@@ -355,31 +361,41 @@ public partial class Main
 
     #region Items
 
-    /// <summary>A cheap, a valuable and an extra valuable item, picked by the value levels, with their price strips.</summary>
-    private void DrawCellsPreview(float width)
+    private (double Ordinary, double Valuable, double Extra) PreviewPriceExamples()
     {
         var v = Settings.VisualPriceSettings;
         double semi = v.SemiValuableColorThreshold.Value, valuable = v.ValuableColorThreshold.Value, extra = v.ExtraValuableColorThreshold.Value;
         var cheap = Math.Max(1, Math.Floor(semi * 0.4));
-        var middle = valuable * 2.5 < extra ? Math.Round(valuable * 2.5) : Math.Round((valuable + extra) / 2);
-        var top = Math.Max(extra * 2.5, PreviewDivine * 3.4);
-        var cells = new (double Chaos, Color Art)[] { (cheap, new Color(180, 111, 214)), (Math.Max(middle, 1), new Color(63, 183, 168)), (top, new Color(224, 178, 87)) };
+        var middle = Math.Max(1, valuable + Math.Floor(Math.Max(0, extra - valuable) * 0.08));
+        return (cheap, middle, Math.Max(extra, PreviewDivine * 8));
+    }
 
-        const float cell = 62f, gap = 14f;
+    /// <summary>A cheap, a valuable and an extra valuable item, picked by the value levels, with their price strips.</summary>
+    private void DrawCellsPreview(float width, bool quad = false)
+    {
+        var (ordinary, valuable, extra) = PreviewPriceExamples();
+        if (quad) ordinary = Math.Min(ordinary, 9.7);
+        var cells = new (double Chaos, Color Art)[]
+        {
+            (ordinary, new Color(180, 111, 214)), (valuable, new Color(63, 183, 168)), (extra, new Color(224, 178, 87)),
+        };
+
+        var gap = quad ? 1f : MathF.Min(14, width * 0.06f);
+        var cell = MathF.Min(quad ? 35 : 62, (width - gap * 2) / 3);
         var origin = ImGui.GetCursorScreenPos();
         var drawList = ImGui.GetWindowDrawList();
         var x = MathF.Round(origin.X + (width - (cell * 3 + gap * 2)) / 2f);
         var y = origin.Y + 4;
         foreach (var (chaos, art) in cells)
         {
-            PvCell(drawList, new Vector2(x, y), cell, chaos, art);
+            PvCell(drawList, new Vector2(x, y), cell, chaos, art, quad);
             x += cell + gap;
         }
 
         ImGui.Dummy(new Vector2(width, cell + 10));
     }
 
-    private void PvCell(ImDrawListPtr drawList, Vector2 at, float size, double chaos, Color art)
+    private void PvCell(ImDrawListPtr drawList, Vector2 at, float size, double chaos, Color art, bool quad = false)
     {
         var st = Settings.StyleSettings;
         var min = at;
@@ -395,137 +411,100 @@ public partial class Main
         if (!overlay.Show || overlay.ShowAboveMinValueOnly && overlay.MinValueForDisplay >= chaos) return;
 
         var tier = GetPriceTier(chaos);
-        var gold = st.GoldAccentColor.Value;
-        var stripHeight = MathF.Max(Math.Abs(Settings.PriceOverlaySettings.BoxHeight.Value), MathF.Round(ImGui.GetTextLineHeight()) + 2);
+        var stripHeight = MathF.Min(quad ? QuadStripHeight(size) : size, PriceStripHeight(ImGui.GetTextLineHeight()));
         var stripMin = new Vector2(min.X, max.Y - stripHeight);
         var stripMax = max;
 
-        // inside the cell at the bottom, as most stash tabs have it: the edge facing the art is the top one
-        if (tier == 4)
-        {
-            PvFillVertical(drawList, stripMin, stripMax, st.PlateTopColor, st.PlateBottomColor);
-            drawList.AddRectFilled(stripMin, new Vector2(stripMax.X, stripMin.Y + 1), ToU32(gold));
-            if (st.FrameExtraValuableItems)
-            {
-                PvFrame(drawList, min, max, Mix(gold, Color.Black, 0.25f));
-                PvFrame(drawList, min + Vector2.One, max - Vector2.One, Alpha(st.ExtraValuableTextColor, 0.2f));
-            }
-        }
-        else
-        {
-            var dark = st.StripBackgroundColor.Value;
-            var fade = MathF.Round(stripHeight * 0.45f);
-            PvFillVertical(drawList, stripMin, new Vector2(stripMax.X, stripMin.Y + fade), Alpha(dark, 0), dark);
-            drawList.AddRectFilled(new Vector2(stripMin.X, stripMin.Y + fade), stripMax, ToU32(dark));
-            if (tier >= 2) PvFadingLine(drawList, stripMin.X, stripMax.X, stripMin.Y, Alpha(TierTextColor(tier), tier == 3 ? 0.9f : 0.4f));
-            if (st.OutlineAllPrices && tier < 2) PvFadingLine(drawList, stripMin.X, stripMax.X, stripMin.Y, Alpha(st.NormalTextColor, 0.3f));
-        }
+        var (top, bottom, edge) = PricePlateColors(tier, st.StripBackgroundColor);
+        PvFillVertical(drawList, stripMin, stripMax, top, bottom);
+        if (tier == 4 || st.OutlineAllPrices)
+            drawList.AddRectFilled(stripMin, new Vector2(stripMax.X, stripMin.Y + 1), ToU32(edge));
+        if (tier == 4 && st.FrameExtraValuableItems) PvFrame(drawList, min, max, edge);
 
         var textColor = TierTextColor(tier);
-        var (text, inDivines) = FormatPrice(chaos);
-        text += CurrencyLetter(inDivines);
+        var divine = PreviewDivine;
+        var (text, inDivines) = FormatStripPrice(chaos, allowDivines: true, russian: _menuRussian, sampleDivine: divine, quad: quad);
         var textSize = ImGui.CalcTextSize(text);
-        var glyph = Math.Min(MarkSizeFor(textSize.Y), stripHeight - 2);
-        const float gap = 3f;
-        var contentWidth = glyph + gap + textSize.X;
-        var showGlyph = ShowCurrencySymbol && contentWidth <= size - 2;
-        if (!showGlyph) contentWidth = textSize.X;
+        var padding = quad ? MathF.Min(1, StripSidePadding(size)) : StripSidePadding(size);
+        var available = size - padding * 2;
+        var (icon, gap, textScale) = quad
+            ? FitQuadStripPrice(available, stripHeight, ImGui.CalcTextSize("888"), textSize.X)
+            : FitStripPrice(available, stripHeight, textSize);
         var centerY = (stripMin.Y + stripMax.Y) / 2f;
-        var x = min.X + (size - contentWidth) / 2f;
-        if (showGlyph)
-        {
-            PvMark(drawList, new Vector2(x + glyph / 2f, centerY), glyph, inDivines, textColor);
-            x += glyph + gap;
-        }
+        var x = min.X + padding;
+        PvMark(drawList, new Vector2(x + icon / 2f, centerY), icon, inDivines, textColor);
+        x += icon + gap;
 
-        if (tier == 4 && (size - contentWidth) / 2f >= 13)
-        {
-            MenuDiamond(drawList, new Vector2(min.X + 7, centerY), 5, gold);
-            MenuDiamond(drawList, new Vector2(max.X - 7, centerY), 5, gold);
-        }
-
-        PvText(drawList, new Vector2(x, centerY - textSize.Y / 2f), text, textColor, 1f);
+        PvText(drawList, new Vector2(x, centerY - textSize.Y * textScale / 2f), text, textColor, textScale);
     }
 
     #endregion
 
     #region Ground
 
-    /// <summary>An unidentified unique on the ground: its label, the price range plaque docked to it and the glow of the best drop.</summary>
     private void DrawGroundPreview(float width)
+    {
+        var (ordinary, valuable, extra) = PreviewPriceExamples();
+        PvGroundLabel(width, T("Ring", "Кольцо"), ordinary, ordinary);
+        PvGroundLabel(width, T("Scroll", "Свиток"), valuable, valuable);
+        PvGroundLabel(width, T("Maul", "Булава"), 1, extra, unique: true);
+    }
+
+    private void PvGroundLabel(float width, string name, double minChaos, double maxChaos, bool unique = false)
     {
         var st = Settings.StyleSettings;
         var ground = Settings.GroundItemSettings;
         var drawList = ImGui.GetWindowDrawList();
         var origin = ImGui.GetCursorScreenPos();
-
-        var name = ToLocalName("Jagged Maul");
         var nameSize = ImGui.CalcTextSize(name);
         var labelHeight = MathF.Round(nameSize.Y + 8);
         var labelWidth = MathF.Round(nameSize.X + 18);
 
-        // the price, sized as next to a real label: never taller than the label
-        double minChaos = 1, maxChaos = 8 * PreviewDivine;
-        var priced = ground.PriceItemsOnGround && maxChaos >= Threshold(ground.ShowFrom);
+        var priced = ground.PriceItemsOnGround && maxChaos >= Threshold(ground.ShowFrom) && (!ground.OnlyPriceUniquesOnGround || unique);
         var tier = GetPriceTier(maxChaos);
-        var marks = ShowCurrencySymbol;
-        var segments = PriceSegments(minChaos, maxChaos, true, ShowCurrencyLetter);
+        var segments = priced ? PriceSegments(minChaos, maxChaos, true, sampleDivine: PreviewDivine) : null;
         var baseHeight = Math.Max(1f, nameSize.Y);
         var scale = Math.Clamp(Math.Min(ground.GroundPriceTextScale.Value, (labelHeight - 4f) / baseHeight), 0.5f, 3f);
         const float padX = 7f, markGap = 4f, partGap = 5f;
         var textHeight = MenuTheme.Measure("0", scale).Y;
-        var mark = marks ? Math.Min(MarkSizeFor(textHeight), labelHeight - 4) : 0f;
-        var plaqueWidth = priced ? MathF.Round(padX * 2 + PvSegmentsWidth(segments, scale, mark, marks, markGap, partGap)) : 0f;
+        var mark = Math.Min(MarkSizeFor(textHeight), labelHeight - 4);
+        var plaqueWidth = priced ? MathF.Ceiling(padX * 2 + PvSegmentsWidth(segments, scale, mark, markGap, partGap)) : 0f;
 
         var total = labelWidth + (priced ? plaqueWidth - 1 : 0);
-        var labelMin = new Vector2(MathF.Round(origin.X + (width - total) / 2f), origin.Y + 18);
-        var labelMax = labelMin + new Vector2(labelWidth, labelHeight);
+        var fit = MathF.Min(1, (width - 20) / total);
+        var highlight = unique && ground.HighlightBestDrop && maxChaos >= Threshold(ground.HighlightFrom);
+        var topPad = highlight ? 13 : 3;
+        var labelMin = new Vector2(MathF.Round(origin.X + (width - total * fit) / 2f), origin.Y + topPad);
+        var labelMax = labelMin + new Vector2(labelWidth, labelHeight) * fit;
+        var gold = st.GoldAccentColor.Value;
 
-        // the glow and the marker of the most valuable drop
-        if (ground.HighlightBestDrop && maxChaos >= Threshold(ground.HighlightFrom))
-        {
-            var gold = st.GoldAccentColor.Value;
-            var pulse = Pulse(1.1f);
-            for (var k = 1; k <= 4; k++)
-            {
-                var grow = new Vector2(1f + k * 2f);
-                drawList.AddRect(labelMin - grow, labelMax + grow, ToU32(Alpha(gold, (0.95f - k * 0.2f) * (0.45f + 0.55f * pulse))), 0, k == 1 ? 2 : 1);
-            }
-
-            var tip = new Vector2(MathF.Round((labelMin.X + labelMax.X) / 2f), MathF.Round(labelMin.Y - 6 - 3 * pulse));
-            drawList.AddTriangleFilled(tip, tip + new Vector2(-6, -8), tip + new Vector2(6, -8), ToU32(gold));
-        }
-
-        // the game's own label of a unique
-        var unique = new Color(175, 96, 37);
+        var labelColor = unique ? new Color(175, 96, 37) : new Color(193, 189, 182);
         drawList.AddRectFilled(labelMin, labelMax, ToU32(new Color(0, 0, 0, 220)));
-        PvFrame(drawList, labelMin, labelMax, unique);
-        PvText(drawList, new Vector2(labelMin.X + 9, labelMin.Y + 4), name, unique, 1f);
+        PvFrame(drawList, labelMin, labelMax, Alpha(labelColor, 0.65f));
+        PvText(drawList, labelMin + new Vector2(9, 4) * fit, name, labelColor, fit);
 
         if (priced)
         {
-            var plaqueMin = new Vector2(labelMax.X - 1, labelMin.Y);
-            var plaqueMax = plaqueMin + new Vector2(plaqueWidth, labelHeight);
-            var gold = st.GoldAccentColor.Value;
-            if (tier == 4) PvFillVertical(drawList, plaqueMin, plaqueMax, st.PlateTopColor, st.PlateBottomColor);
-            else drawList.AddRectFilled(plaqueMin, plaqueMax, ToU32(tier == 3 ? Mix(st.PanelBackgroundColor, st.ValuableTextColor, 0.06f) : st.PanelBackgroundColor.Value));
-            PvFrame(drawList, plaqueMin, plaqueMax, tier switch
-            {
-                4 => gold,
-                3 => Mix(gold, Color.Black, 0.1f),
-                2 => Alpha(st.SemiValuableTextColor, 0.5f),
-                _ => st.PanelBorderColor.Value,
-            });
-            if (tier == 4 && st.FrameExtraValuableItems)
-            {
-                PvFrame(drawList, labelMin - new Vector2(3), plaqueMax + new Vector2(3), gold);
-            }
-
-            PvSegments(drawList, segments, plaqueMin.X + padX, (plaqueMin.Y + plaqueMax.Y) / 2f, scale, mark, marks, markGap, partGap, TierTextColor(tier),
-                st.NormalTextColor);
+            var plaqueMin = new Vector2(labelMax.X - fit, labelMin.Y);
+            var plaqueMax = plaqueMin + new Vector2(plaqueWidth, labelHeight) * fit;
+            var centerY = (plaqueMin.Y + plaqueMax.Y) / 2f;
+            var (top, bottom, edge) = PricePlateColors(tier, st.PanelBackgroundColor);
+            PvFillVertical(drawList, plaqueMin, plaqueMax, top, bottom);
+            PvFrame(drawList, plaqueMin, plaqueMax, tier == 4 && !st.FrameExtraValuableItems ? st.PanelBorderColor.Value : edge);
+            PvSegments(drawList, segments, plaqueMin.X + padX * fit, centerY, scale * fit, mark * fit,
+                markGap * fit, partGap * fit, TierTextColor(tier), st.NormalTextColor);
         }
 
-        ImGui.Dummy(new Vector2(width, labelHeight + 30));
+        if (highlight)
+        {
+            var pulse = Pulse(1.1f);
+            var right = labelMin.X + total * fit;
+            drawList.AddRect(labelMin - new Vector2(3), new Vector2(right + 3, labelMax.Y + 3), ToU32(Alpha(gold, 0.32f + 0.35f * pulse)));
+            var tip = new Vector2(MathF.Round((labelMin.X + right) / 2f), MathF.Round(labelMin.Y - 5 - 2 * pulse));
+            drawList.AddTriangleFilled(tip, tip + new Vector2(-4, -5), tip + new Vector2(4, -5), ToU32(gold));
+        }
+
+        ImGui.Dummy(new Vector2(width, labelHeight * fit + topPad + 4));
     }
 
     #endregion

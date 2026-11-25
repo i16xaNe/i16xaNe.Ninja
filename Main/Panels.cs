@@ -466,22 +466,9 @@ public partial class Main
         var rect = new RectangleF(MathF.Round(alignRight ? anchor.X - width : anchor.X), MathF.Round(alignBottom ? anchor.Y - height : anchor.Y), width, height);
         if (hideIf?.Invoke(rect) == true) return rect;
 
-        if (tier == 4)
-        {
-            FillVertical(rect, st.PlateTopColor, st.PlateBottomColor);
-        }
-        else
-        {
-            Graphics.DrawBox(rect, st.PanelBackgroundColor);
-        }
-
-        Graphics.DrawFrame(rect, tier switch
-        {
-            4 => st.GoldAccentColor.Value,
-            3 => Mix(st.GoldAccentColor, Color.Black, 0.1f),
-            2 => Alpha(st.SemiValuableTextColor, 0.5f),
-            _ => st.PanelBorderColor.Value,
-        }, 1);
+        var (top, bottom, edge) = PricePlateColors(tier, st.PanelBackgroundColor);
+        FillPricePlate(rect, top, bottom);
+        Graphics.DrawFrame(rect, edge, 1);
 
         var x = rect.Left + padX;
         var textY = rect.Center.Y - textSize.Y / 2f;

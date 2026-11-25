@@ -8,20 +8,17 @@ using Hexa.NET.ImGui;
 namespace i16xaNe.Ninja;
 
 /// <summary>
-/// The look of the settings menu, the same as in i16xaNe.UltimatumHelper: a palette, the native ImGui colours to match it,
-/// and the custom widgets (toggle switch, framed buttons, setting rows, group headings, small-caps titles). Controls of a row
-/// wrap onto more lines (<see cref="Flow"/>) instead of running out of a narrow page.
-/// The palette comes from the current ExileApi theme (ImGui style colours) or is the built-in dark-and-gold one.
+/// Settings widgets and the palette derived from the current ExileApi theme. Controls wrap on narrow pages.
 /// </summary>
 internal static class MenuTheme
 {
-    // ---------------- palette (set by PushTheme every frame) ----------------
+    // ---------------- palette ----------------
 
     public static Vector4 Bg, SidebarBg, PreviewBg, Frame, Separator;
-    public static Vector4 Gold, GoldDim, GoldHover; // accent: gold in the built-in look, the theme accent otherwise
+    public static Vector4 Accent, AccentDim, AccentHover;
     public static Vector4 Text, TextDim, TextSoft;
     public static Vector4 ActiveBg, SegmentBg, SegmentHoverBg, SegmentOnBg, SegmentBorder;
-    public static Vector4 Knob, Track, ToggleOff, Mark;
+    public static Vector4 Knob, ToggleOff, Mark;
 
     public static Vector4 Rgb(int r, int g, int b, int a = 255) => new(r / 255f, g / 255f, b / 255f, a / 255f);
     public static uint U32(Vector4 c) => ImGui.GetColorU32(c);
@@ -41,36 +38,11 @@ internal static class MenuTheme
 
     private static float Luma(Vector4 c) => 0.299f * c.X + 0.587f * c.Y + 0.114f * c.Z;
 
-    /// <summary>The built-in dark-and-gold palette.</summary>
-    private static void LoadGold()
-    {
-        Bg = Rgb(15, 14, 12);
-        SidebarBg = Rgb(18, 17, 15);
-        PreviewBg = Rgb(22, 20, 17);
-        Frame = Rgb(58, 47, 30);
-        Separator = Rgb(40, 35, 27);
-        Gold = Rgb(224, 178, 82);
-        GoldDim = Rgb(120, 94, 48);
-        GoldHover = Rgb(240, 200, 110);
-        Text = Rgb(216, 210, 196);
-        TextDim = Rgb(140, 133, 122);
-        TextSoft = Rgb(196, 189, 176);
-        ActiveBg = Rgb(32, 26, 18);
-        SegmentBg = Rgb(20, 18, 15);
-        SegmentHoverBg = Rgb(28, 25, 20);
-        SegmentOnBg = Rgb(43, 33, 18);
-        SegmentBorder = Rgb(74, 64, 48);
-        Knob = Rgb(26, 21, 16);
-        Track = Rgb(58, 50, 38);
-        ToggleOff = Rgb(36, 32, 26);
-        Mark = Rgb(88, 72, 44);
-    }
-
     /// <summary>
     /// Palette from the ExileApi theme: window background, text colours, and as accent the most saturated of the
     /// theme's check mark / slider / active button / header / tab colours.
     /// </summary>
-    private static void LoadFromStyle()
+    public static void LoadFromStyle()
     {
         static Vector4 C(ImGuiCol col) => ImGui.GetStyle().Colors[(int)col];
 
@@ -86,9 +58,9 @@ internal static class MenuTheme
         // keep the accent readable on the background
         if (MathF.Abs(Luma(accent) - Luma(Bg)) < 0.3f) accent = Luma(Bg) < 0.5f ? Mix(accent, Rgb(255, 255, 255), 0.35f) : Mix(accent, Rgb(0, 0, 0), 0.35f);
 
-        Gold = accent;
-        GoldHover = Mix(accent, Rgb(255, 255, 255), 0.2f);
-        GoldDim = Mix(Bg, accent, 0.5f);
+        Accent = accent;
+        AccentHover = Mix(accent, Rgb(255, 255, 255), 0.2f);
+        AccentDim = Mix(Bg, accent, 0.5f);
         SidebarBg = Mix(Bg, Text, 0.025f);
         PreviewBg = Mix(Bg, Text, 0.045f);
         Frame = Mix(Bg, accent, 0.3f);
@@ -100,61 +72,8 @@ internal static class MenuTheme
         SegmentOnBg = Mix(Bg, accent, 0.2f);
         SegmentBorder = Mix(Bg, Text, 0.22f);
         Knob = Bg;
-        Track = Mix(Bg, Text, 0.18f);
         ToggleOff = Mix(Bg, Text, 0.08f);
         Mark = Mix(Bg, accent, 0.4f);
-    }
-
-    // ---------------- native widgets in the same colours ----------------
-
-    /// <summary>Native ImGui colours for the built-in look; with the theme look only the child background is cleared.</summary>
-    private static (ImGuiCol, Vector4)[] GoldColours() =>
-    [
-        (ImGuiCol.Text, Text), (ImGuiCol.TextDisabled, TextDim),
-        (ImGuiCol.ChildBg, new Vector4(0, 0, 0, 0)), (ImGuiCol.PopupBg, Rgb(18, 17, 15, 250)),
-        (ImGuiCol.Border, SegmentBorder), (ImGuiCol.FrameBg, SegmentBg), (ImGuiCol.FrameBgHovered, Rgb(30, 26, 20)),
-        (ImGuiCol.FrameBgActive, SegmentOnBg), (ImGuiCol.Button, Rgb(30, 26, 20)), (ImGuiCol.ButtonHovered, SegmentOnBg),
-        (ImGuiCol.ButtonActive, Rgb(60, 46, 24)), (ImGuiCol.Header, SegmentOnBg), (ImGuiCol.HeaderHovered, Rgb(52, 40, 22)),
-        (ImGuiCol.HeaderActive, Rgb(60, 46, 24)), (ImGuiCol.CheckMark, Gold), (ImGuiCol.SliderGrab, Gold),
-        (ImGuiCol.SliderGrabActive, GoldHover), (ImGuiCol.TableHeaderBg, Rgb(24, 21, 17)),
-        (ImGuiCol.TableRowBg, new Vector4(0, 0, 0, 0)), (ImGuiCol.TableRowBgAlt, Rgb(255, 240, 210, 8)),
-        (ImGuiCol.TableBorderLight, Separator), (ImGuiCol.TableBorderStrong, Frame),
-        (ImGuiCol.ScrollbarBg, new Vector4(0, 0, 0, 0)), (ImGuiCol.ScrollbarGrab, Track),
-        (ImGuiCol.ScrollbarGrabHovered, GoldDim), (ImGuiCol.ScrollbarGrabActive, Gold),
-        (ImGuiCol.TextSelectedBg, Rgb(224, 178, 82, 90)), (ImGuiCol.ModalWindowDimBg, Rgb(0, 0, 0, 150)),
-        (ImGuiCol.TitleBgActive, SegmentOnBg), (ImGuiCol.TitleBg, SegmentBg),
-        (ImGuiCol.Separator, Separator),
-    ];
-
-    private static int _pushedColours;
-
-    /// <param name="fromTheme">true: colours from the ExileApi theme; false: the built-in dark-and-gold look.</param>
-    public static void PushTheme(bool fromTheme)
-    {
-        (ImGuiCol, Vector4)[] colours;
-        if (fromTheme)
-        {
-            LoadFromStyle();
-            colours = [(ImGuiCol.ChildBg, new Vector4(0, 0, 0, 0))];
-        }
-        else
-        {
-            LoadGold();
-            colours = GoldColours();
-        }
-
-        foreach (var (col, value) in colours) ImGui.PushStyleColor(col, value);
-        _pushedColours = colours.Length;
-        ImGui.PushStyleVar(ImGuiStyleVar.FrameRounding, 2f);
-        ImGui.PushStyleVar(ImGuiStyleVar.FrameBorderSize, 1f);
-        ImGui.PushStyleVar(ImGuiStyleVar.PopupRounding, 2f);
-        ImGui.PushStyleVar(ImGuiStyleVar.ScrollbarSize, 10f);
-    }
-
-    public static void PopTheme()
-    {
-        ImGui.PopStyleVar(4);
-        ImGui.PopStyleColor(_pushedColours);
     }
 
     // ---------------- text ----------------
@@ -232,35 +151,8 @@ internal static class MenuTheme
         return lines.ToArray();
     }
 
-    /// <summary>Small filled triangle pointing right or left (the font has no arrow glyphs).</summary>
-    public static void Arrow(ImDrawListPtr dl, Vector2 c, float size, Vector4 color, bool left)
-    {
-        var h = size / 2;
-        var col = U32(color);
-        if (left) dl.AddTriangleFilled(new Vector2(c.X + h * 0.8f, c.Y - h), new Vector2(c.X + h * 0.8f, c.Y + h), new Vector2(c.X - h, c.Y), col);
-        else dl.AddTriangleFilled(new Vector2(c.X - h * 0.8f, c.Y - h), new Vector2(c.X - h * 0.8f, c.Y + h), new Vector2(c.X + h, c.Y), col);
-    }
-
     public static void Diamond(ImDrawListPtr dl, Vector2 c, float r, Vector4 color) =>
         dl.AddQuadFilled(new Vector2(c.X, c.Y - r), new Vector2(c.X + r, c.Y), new Vector2(c.X, c.Y + r), new Vector2(c.X - r, c.Y), U32(color));
-
-    public static void DashedRect(ImDrawListPtr dl, Vector2 min, Vector2 max, Vector4 color, float dash = 5f, float gap = 4f)
-    {
-        var col = U32(color);
-
-        void Dashes(Vector2 a, Vector2 b)
-        {
-            var len = Vector2.Distance(a, b);
-            if (len <= 0) return;
-            var dir = (b - a) / len;
-            for (var t = 0f; t < len; t += dash + gap) dl.AddLine(a + dir * t, a + dir * MathF.Min(t + dash, len), col, 1f);
-        }
-
-        Dashes(min, new Vector2(max.X, min.Y));
-        Dashes(new Vector2(max.X, min.Y), max);
-        Dashes(max, new Vector2(min.X, max.Y));
-        Dashes(new Vector2(min.X, max.Y), min);
-    }
 
     // ---------------- controls (drawn at the cursor) ----------------
 
@@ -279,8 +171,9 @@ internal static class MenuTheme
     public static bool Toggle(string id, ref bool value)
     {
         var pos = ImGui.GetCursorScreenPos();
-        var clicked = ImGui.InvisibleButton(id, ToggleSize);
+        var clicked = ImGui.InvisibleButton(id, ToggleSize, ImGuiButtonFlags.EnableNav);
         var hovered = ImGui.IsItemHovered();
+        var focused = ImGui.IsItemFocused();
         if (clicked) value = !value;
 
         var dl = ImGui.GetWindowDrawList();
@@ -288,13 +181,13 @@ internal static class MenuTheme
         var r = ToggleSize.Y / 2;
         if (value)
         {
-            dl.AddRectFilled(pos, max, U32(hovered ? GoldHover : Gold), r);
+            dl.AddRectFilled(pos, max, U32(hovered || focused ? AccentHover : Accent), r);
             dl.AddCircleFilled(new Vector2(max.X - r, pos.Y + r), r - 4, U32(Knob), 24);
         }
         else
         {
             dl.AddRectFilled(pos, max, U32(ToggleOff), r);
-            dl.AddRect(pos, max, U32(hovered ? GoldDim : SegmentBorder), r, 1f);
+            dl.AddRect(pos, max, U32(focused ? Accent : hovered ? AccentDim : SegmentBorder), r, 1f);
             dl.AddCircleFilled(new Vector2(pos.X + r, pos.Y + r), r - 5, U32(TextDim), 24);
         }
 
@@ -362,14 +255,15 @@ internal static class MenuTheme
             var pos = origin + at[i];
             var w = widths[i];
             ImGui.SetCursorScreenPos(pos);
-            if (ImGui.InvisibleButton($"{id}.{i}", new Vector2(w, ControlHeight))) clicked = i;
+            if (ImGui.InvisibleButton($"{id}.{i}", new Vector2(w, ControlHeight), ImGuiButtonFlags.EnableNav)) clicked = i;
             var hovered = ImGui.IsItemHovered();
+            var focused = ImGui.IsItemFocused();
             var on = i == selected;
             var max = pos + new Vector2(w, ControlHeight);
             dl.AddRectFilled(pos, max, U32(on ? SegmentOnBg : hovered ? SegmentHoverBg : SegmentBg), 2f);
-            dl.AddRect(pos, max, U32(on ? Gold : hovered ? GoldDim : SegmentBorder), 2f, on ? 1.5f : 1f);
+            dl.AddRect(pos, max, U32(on || focused ? Accent : hovered ? AccentDim : SegmentBorder), 2f, on || focused ? 1.5f : 1f);
             var ts = ImGui.CalcTextSize(items[i]);
-            dl.AddText(pos + new Vector2((w - ts.X) / 2, (ControlHeight - ts.Y) / 2), U32(on ? Gold : Text), items[i]);
+            dl.AddText(pos + new Vector2((w - ts.X) / 2, (ControlHeight - ts.Y) / 2), U32(on ? Accent : Text), items[i]);
             if (hovered && !on) ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
         }
 
@@ -396,7 +290,7 @@ internal static class MenuTheme
     {
         var dl = ImGui.GetWindowDrawList();
         var start = ImGui.GetCursorScreenPos();
-        var w = ImGui.GetContentRegionAvail().X;
+        var w = MathF.Max(1, ImGui.GetContentRegionAvail().X);
 
         var labelSize = Measure(label, LabelScale);
         var helpWidth = string.IsNullOrEmpty(help) ? 0 : 28;
@@ -404,24 +298,33 @@ internal static class MenuTheme
         var size = measure(MathF.Max(room, 1));
         var stacked = size.X > room || size.Y > ControlHeight + 0.5f;
         if (stacked) size = measure(w);
-        var labelPos = stacked
-            ? new Vector2(start.X, start.Y + 14)
-            : new Vector2(start.X, start.Y + (RowHeight - labelSize.Y) / 2);
-        var height = stacked ? 14 + labelSize.Y + 10 + size.Y + 14 : RowHeight;
 
-        Text2(dl, label, labelPos, LabelScale, enabled ? labelColor ?? Text : TextDim);
+        var lines = labelSize.X + helpWidth > w ? Wrap(label, MathF.Max(1, (w - helpWidth) / LabelScale)) : [label];
+        var labelHeight = lines.Length * labelSize.Y;
+        var labelPos = stacked
+            ? new Vector2(start.X, start.Y + 10)
+            : new Vector2(start.X, start.Y + (RowHeight - labelSize.Y) / 2);
+        var height = stacked ? labelHeight + 18 + size.Y + 10 : RowHeight;
+
+        for (var i = 0; i < lines.Length; i++)
+        {
+            Text2(dl, lines[i], labelPos + new Vector2(0, i * labelSize.Y), LabelScale, enabled ? labelColor ?? Text : TextDim);
+        }
+
         if (helpWidth > 0)
         {
-            var c = new Vector2(labelPos.X + labelSize.X + 13, labelPos.Y + labelSize.Y / 2);
-            dl.AddCircle(c, 7f, U32(GoldDim), 16, 1f);
+            var c = new Vector2(labelPos.X + Measure(lines[^1], LabelScale).X + 13, labelPos.Y + labelHeight - labelSize.Y / 2);
+            dl.AddCircle(c, 7f, U32(AccentDim), 16, 1f);
             var q = ImGui.CalcTextSize("?") * 0.85f;
-            Text2(dl, "?", c - q / 2, 0.85f, GoldDim);
+            Text2(dl, "?", c - q / 2, 0.85f, AccentDim);
             // not through a popup or another window lying over the label
-            if (ImGui.IsWindowHovered() && ImGui.IsMouseHoveringRect(labelPos, new Vector2(c.X + 8, labelPos.Y + labelSize.Y + 2))) Tip(help);
+            var labelRight = labelPos.X + MathF.Min(labelSize.X, w);
+            if (ImGui.IsWindowHovered() && ImGui.IsMouseHoveringRect(labelPos, new Vector2(MathF.Max(labelRight, c.X + 8), labelPos.Y + labelHeight + 2)))
+                Tip(help);
         }
 
         ImGui.SetCursorScreenPos(stacked
-            ? new Vector2(start.X, labelPos.Y + labelSize.Y + 10)
+            ? new Vector2(start.X, labelPos.Y + labelHeight + 8)
             : new Vector2(start.X + w - size.X, start.Y + (RowHeight - size.Y) / 2));
         if (!enabled) ImGui.BeginDisabled();
         try
@@ -455,12 +358,12 @@ internal static class MenuTheme
         var lines = 1;
         if (spacedWidth <= w)
         {
-            Spaced(dl, caps, pos, Gold, spacing);
+            Spaced(dl, caps, pos, Accent, spacing);
         }
         else
         {
             var wrapped = Wrap(caps, w);
-            for (var i = 0; i < wrapped.Length; i++) dl.AddText(pos + new Vector2(0, i * (lineHeight + 2)), U32(Gold), wrapped[i]);
+            for (var i = 0; i < wrapped.Length; i++) dl.AddText(pos + new Vector2(0, i * (lineHeight + 2)), U32(Accent), wrapped[i]);
             lines = wrapped.Length;
         }
 

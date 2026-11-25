@@ -134,6 +134,7 @@ public class HoveredItemSparklineSettings
 public class GroundItemSettings
 {
     public ToggleNode PriceHeistRewards { get; set; } = new(true);
+    public ToggleNode PriceMemoryVaultRewards { get; set; } = new(true);
     public ToggleNode PriceItemsOnGround { get; set; } = new(true);
     public ToggleNode OnlyPriceUniquesOnGround { get; set; } = new(false);
     /// <summary>From which value ground items get a price: a value level (0 every priced item .. 3 extra valuable) or a chaos value of your own.</summary>
@@ -278,7 +279,11 @@ public class StashValueSettings
 public class ValuationDisablingSettings
 {
     private Dictionary<string, bool> _touched = [];
-    private bool[] _disabled;
+    private volatile bool[] _disabled;
+
+    public ValuationDisablingSettings() => _disabled = BuildTable(_touched);
+
+    internal bool[] Rules => _disabled;
 
     /// <summary>Only what the player switched by hand; every other type follows the default: priced, except plain base types.</summary>
     [JsonProperty("ValuationDisabledByItemType")]
@@ -288,14 +293,15 @@ public class ValuationDisablingSettings
         set
         {
             _touched = value ?? [];
-            _disabled = null;
+            _disabled = BuildTable(_touched);
         }
     }
 
     /// <summary>Asked for every item that is priced, so the answers are kept in a table by type.</summary>
-    public bool IsValuationDisabled(ItemTypes type)
+    public bool IsValuationDisabled(ItemTypes type) => IsValuationDisabled(_disabled, type);
+
+    internal static bool IsValuationDisabled(bool[] table, ItemTypes type)
     {
-        var table = _disabled ??= BuildTable();
         var index = (int)type;
         return index >= 0 && index < table.Length && table[index];
     }
@@ -303,17 +309,17 @@ public class ValuationDisablingSettings
     public void SetValuationDisabled(ItemTypes type, bool disabled)
     {
         _touched[type.ToString()] = disabled;
-        _disabled = null;
+        _disabled = BuildTable(_touched);
     }
 
-    private bool[] BuildTable()
+    private static bool[] BuildTable(Dictionary<string, bool> touched)
     {
         var types = Enum.GetValues<ItemTypes>();
         var table = new bool[types.Max(x => (int)x) + 1];
         foreach (var type in types)
         {
             if (type == ItemTypes.None) continue;
-            table[(int)type] = _touched.TryGetValue(type.ToString(), out var disabled) ? disabled : type == ItemTypes.BaseType;
+            table[(int)type] = touched.TryGetValue(type.ToString(), out var disabled) ? disabled : type == ItemTypes.BaseType;
         }
 
         return table;
@@ -366,6 +372,7 @@ public class PriceOverlaySettings
     public ToggleNode DoNotDrawWhileAnItemIsHovered { get; set; } = new(false);
 
     public RangeNode<int> BoxHeight { get; set; } = new(15, 0, 100);
+    public RangeNode<float> TextScale { get; set; } = new(1.25f, 1f, 1.65f);
     
     public ToggleNode ShowUnitValue { get; set; } = new(false);
 
@@ -397,19 +404,12 @@ public class StyleSettings
     public const string LanguageEnglish = "English";
     public const string LanguageRussian = "Russian";
 
-    public const string MarkLetter = "Letter";
-    public const string MarkSymbol = "Symbol";
-    public const string MarkBoth = "Letter and symbol";
-
     public StyleSettings()
     {
         Language.SetListValues([LanguageAuto, LanguageEnglish, LanguageRussian]);
-        CurrencyMark.SetListValues([MarkLetter, MarkSymbol, MarkBoth]);
     }
 
     public ListNode Language { get; set; } = new() { Value = LanguageAuto };
-
-    public ListNode CurrencyMark { get; set; } = new() { Value = MarkBoth };
 
     public ToggleNode ShowExpensiveInDivines { get; set; } = new(true);
 
@@ -419,11 +419,11 @@ public class StyleSettings
 
     public ToggleNode OutlineAllPrices { get; set; } = new(true);
 
-    public ColorNode NormalTextColor { get; set; } = new(new Color(168, 155, 126));
-    public ColorNode SemiValuableTextColor { get; set; } = new(new Color(236, 228, 210));
-    public ColorNode ValuableTextColor { get; set; } = new(new Color(241, 200, 104));
+    public ColorNode NormalTextColor { get; set; } = new(new Color(174, 180, 188));
+    public ColorNode SemiValuableTextColor { get; set; } = new(new Color(220, 221, 222));
+    public ColorNode ValuableTextColor { get; set; } = new(new Color(246, 170, 85));
     public ColorNode ExtraValuableTextColor { get; set; } = new(new Color(255, 233, 173));
-    public ColorNode GoldAccentColor { get; set; } = new(new Color(210, 162, 74));
+    public ColorNode GoldAccentColor { get; set; } = new(new Color(236, 188, 99));
 
     public ColorNode PlateTopColor { get; set; } = new(new Color(90, 44, 16));
 
@@ -433,9 +433,6 @@ public class StyleSettings
 
     public ColorNode PanelBackgroundColor { get; set; } = new(new Color(8, 7, 5, 242));
     public ColorNode PanelBorderColor { get; set; } = new(new Color(91, 71, 40));
-
-    /// <summary>Settings menu colours: from the ExileApi theme (true) or the built-in dark-and-gold look.</summary>
-    public ToggleNode MenuFromTheme { get; set; } = new(true);
 
     /// <summary>How far each panel was dragged from its own place, by panel id.</summary>
     public Dictionary<string, PanelOffset> PanelOffsets { get; set; } = [];

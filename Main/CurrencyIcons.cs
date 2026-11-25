@@ -1,5 +1,6 @@
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.PixelFormats;
+using SixLabors.ImageSharp.Processing;
 using System;
 using System.Diagnostics;
 using System.IO;
@@ -103,7 +104,9 @@ public partial class Main
         {
             using (var stream = File.OpenRead(path))
             {
-                Graphics.AddOrUpdateImage(icon.TextureName, Image.Load<Rgba32>(stream));
+                var image = Image.Load<Rgba32>(stream);
+                NormalizeCurrencyIcon(image);
+                Graphics.AddOrUpdateImage(icon.TextureName, image);
             }
 
             icon.TextureId = Graphics.GetTextureId(icon.TextureName);
@@ -123,6 +126,38 @@ public partial class Main
                 // ignored
             }
         }
+    }
+
+    /// <summary>Centers the visible artwork on a square texture so both currencies fill the same slot.</summary>
+    private static void NormalizeCurrencyIcon(Image<Rgba32> image)
+    {
+        var left = image.Width;
+        var top = image.Height;
+        var right = -1;
+        var bottom = -1;
+        image.ProcessPixelRows(pixels =>
+        {
+            for (var y = 0; y < pixels.Height; y++)
+            {
+                var row = pixels.GetRowSpan(y);
+                for (var x = 0; x < row.Length; x++)
+                {
+                    if (row[x].A < 16) continue;
+                    left = Math.Min(left, x);
+                    right = Math.Max(right, x);
+                    top = Math.Min(top, y);
+                    bottom = Math.Max(bottom, y);
+                }
+            }
+        });
+
+        if (right < left) return;
+
+        var artwork = new Rectangle(left, top, right - left + 1, bottom - top + 1);
+        var extent = Math.Max(artwork.Width, artwork.Height);
+        var padding = Math.Max(1, (int)MathF.Round(extent * 0.025f));
+        var side = extent + padding * 2;
+        image.Mutate(process => process.Crop(artwork).Pad(side, side, SixLabors.ImageSharp.Color.Transparent));
     }
 
     /// <summary>Icons are a little taller than the text they stand next to, the drawn marks are smaller.</summary>

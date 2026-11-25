@@ -7,6 +7,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Threading;
+using System.Threading.Tasks;
 using ExileCore.PoEMemory.Models;
 
 namespace i16xaNe.Ninja;
@@ -14,11 +16,12 @@ namespace i16xaNe.Ninja;
 public partial class Main : BaseSettingsPlugin<Settings.Settings>
 {
     private string NinjaDirectory;
-    private CollectiveApiData CollectedData;
+    private volatile CollectiveApiData CollectedData;
+    private (CollectiveApiData Data, bool[] Rules) PriceSource => (CollectedData, Settings.ValuationDisablingSettings.Rules);
     private const string CustomUniqueArtMappingPath = "uniqueArtMapping.json";
     private const string DefaultUniqueArtMappingPath = "uniqueArtMapping.default.json";
     internal const string DefaultWav = "default.wav";
-    private int _updating;
+    private volatile int _updating;
     public Dictionary<string, List<string>> UniqueArtMapping = new Dictionary<string, List<string>>();
 
     public override bool Initialise()
@@ -31,12 +34,17 @@ public partial class Main : BaseSettingsPlugin<Settings.Settings>
         LoadNameDictionary();
         DetectClientLanguage();
 
-        UpdateLeagueList();
+        ApplyLeagueList([]);
+        UpdateCharacterLeagueSelection();
         StartDataReload(Settings.DataSourceSettings.EffectiveLeague, false);
+        StartLeagueListDownload();
 
         // the menu draws its own buttons and calls the actions itself; only value changes are hooked here
         Settings.DataSourceSettings.UseCustomLeague.OnValueChanged += (_, _) =>
+        {
+            UpdateCharacterLeagueSelection();
             StartDataReload(Settings.DataSourceSettings.EffectiveLeague, false);
+        };
         Settings.UniqueIdentificationSettings.IgnoreGameUniqueArtMapping.OnValueChanged += (_, _) =>
         {
             UniqueArtMapping = GetUniqueArtMapping();
@@ -60,14 +68,16 @@ public partial class Main : BaseSettingsPlugin<Settings.Settings>
     }
 
     /// <summary>Prices asked for through the plugin bridge, by item entity: pickit like plugins ask for every item every tick.</summary>
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<long, (long At, int Stack, object Data, double Value)> _bridgeValues = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<long,
+        (long At, int Stack, (CollectiveApiData Data, bool[] Rules) Source, double Value)> _bridgeValues = new();
 
     /// <summary>The price of an item entity for another plugin. Kept two seconds, and read again at once when its stack changes.</summary>
     private double BridgeValue(Entity entity)
     {
         if (entity is not { Address: not 0 }) return 0;
         var now = Environment.TickCount64;
-        var data = CollectedData;
+        var source = PriceSource;
+        if (source.Data == null) return 0;
         int stack;
         try
         {
@@ -78,7 +88,7 @@ public partial class Main : BaseSettingsPlugin<Settings.Settings>
             stack = 1;
         }
 
-        if (_bridgeValues.TryGetValue(entity.Address, out var known) && now - known.At < 2000 && known.Stack == stack && ReferenceEquals(known.Data, data))
+        if (_bridgeValues.TryGetValue(entity.Address, out var known) && now - known.At < 2000 && known.Stack == stack && known.Source == source)
         {
             return known.Value;
         }
@@ -87,7 +97,8 @@ public partial class Main : BaseSettingsPlugin<Settings.Settings>
         GetValue(customItem);
         var value = customItem.PriceData.MinChaosValue;
         if (_bridgeValues.Count > 5000) _bridgeValues.Clear();
-        if (!customItem.ReadFailed) _bridgeValues[entity.Address] = (now, stack, data, value);
+        if (!customItem.ReadFailed && ReferenceEquals(customItem.PricedWith, source.Data) && customItem.PricedUnder == source.Rules)
+            _bridgeValues[entity.Address] = (now, stack, source, value);
         return value;
     }
 
@@ -122,6 +133,13 @@ public partial class Main : BaseSettingsPlugin<Settings.Settings>
         _spawnedItems.Clear();
         _bridgeValues.Clear();
         _openLeagueWindow = default;
+        _leagueWindowForFrame = null;
+        _walkedCells = default;
+        _sidePanels = default;
+        _haggleVendor = default;
+        _artifactCostCache.Clear();
+        _forceItemRefresh = true;
+        _inventoryPrices = default;
         _itemCache.Clear();
         _windowItemCache.Clear();
         _ultimatumEarnedCache.Clear();
@@ -129,6 +147,8 @@ public partial class Main : BaseSettingsPlugin<Settings.Settings>
         _ultimatumServerEarned = default;
         _hoveredCache = default;
         _heistArea = null;
+        _memoryVaultArea = null;
+        _vaultHover = default;
         _pickerChips = default;
         ResetPickupForArea();
         SwitchDropArea(area?.Hash ?? 0);
@@ -154,26 +174,20 @@ public partial class Main : BaseSettingsPlugin<Settings.Settings>
 
     private void SyncCurrentLeague()
     {
-        if (Settings.DataSourceSettings.UseCustomLeague)
-            return;
+        if (UpdateCharacterLeagueSelection()) StartDataReload(Settings.DataSourceSettings.EffectiveLeague, false);
+    }
 
-        if (Settings.DataSourceSettings.SyncCurrentLeague)
-        {
-            var playerLeague = PlayerLeague;
-            if (playerLeague != null)
-            {
-                if (!Settings.DataSourceSettings.League.Values.Contains(playerLeague))
-                {
-                    Settings.DataSourceSettings.League.Values.Add(playerLeague);
-                }
+    private bool UpdateCharacterLeagueSelection()
+    {
+        var data = Settings.DataSourceSettings;
+        if (data.UseCustomLeague || !data.SyncCurrentLeague) return false;
+        var playerLeague = ReadOrDefault(() => PlayerLeague);
+        if (!IsValidLeagueName(playerLeague)) return false;
 
-                if (Settings.DataSourceSettings.League.Value != playerLeague)
-                {
-                    Settings.DataSourceSettings.League.Value = playerLeague;
-                    StartDataReload(Settings.DataSourceSettings.EffectiveLeague, false);
-                }
-            }
-        }
+        if (string.Equals(data.League.Value, playerLeague, StringComparison.OrdinalIgnoreCase)) return false;
+        if (!data.League.Values.Contains(playerLeague, StringComparer.OrdinalIgnoreCase)) data.League.Values.Add(playerLeague);
+        data.League.Value = playerLeague;
+        return true;
     }
 
     /// <summary>What the unique art mapping was built from: it is built again only when one of these changes.</summary>
@@ -280,48 +294,44 @@ public partial class Main : BaseSettingsPlugin<Settings.Settings>
             .ToDictionary(x => x.Key, x => x.Names);
     }
 
-    private void UpdateLeagueList()
+    private string[] _downloadedLeagues;
+
+    private void StartLeagueListDownload()
     {
-        var leagueList = new HashSet<string>(StringComparer.InvariantCultureIgnoreCase);
-        var playerLeague = PlayerLeague;
-        if (playerLeague != null)
+        _ = Task.Run(async () =>
         {
-            leagueList.Add(playerLeague);
-        }
-
-        var listKnown = false;
-        try
-        {
-            // the start waits for this list, so it gets a short timeout
-            var leagueListFromUrl = Utils.DownloadFromUrl("https://poe.ninja/poe1/api/data/index-state", TimeSpan.FromSeconds(8)).GetAwaiter().GetResult();
-            var leagueData = JsonConvert.DeserializeObject<NinjaLeagueListRootObject>(leagueListFromUrl);
-            if (leagueData?.economyLeagues != null)
+            try
             {
-                leagueList.UnionWith(leagueData.economyLeagues.Select(league => league.name).Where(name => !string.IsNullOrEmpty(name)));
-                listKnown = true;
+                var json = await Utils.DownloadFromUrl("https://poe.ninja/poe1/api/data/index-state", TimeSpan.FromSeconds(8));
+                var leagues = JsonConvert.DeserializeObject<NinjaLeagueListRootObject>(json)?.economyLeagues;
+                if (leagues != null)
+                    Interlocked.Exchange(ref _downloadedLeagues, leagues.Select(league => league?.name).Where(IsValidLeagueName).ToArray());
             }
-        }
-        catch (Exception ex)
-        {
-            LogError($"Failed to download the league list: {ex.Message}");
-        }
+            catch (Exception ex)
+            {
+                if (Settings.DebugSettings.EnableDebugLogging) LogError($"Failed to download the league list: {ex.Message}");
+            }
+        });
+    }
 
-        // offline the list is not known, so the saved league cannot be called gone: it is kept
-        var saved = Settings.DataSourceSettings.League.Value;
-        if (!listKnown && !string.IsNullOrWhiteSpace(saved)) leagueList.Add(saved);
+    private void ApplyDownloadedLeagueList()
+    {
+        if (Interlocked.Exchange(ref _downloadedLeagues, null) is { } leagues) ApplyLeagueList(leagues);
+    }
 
+    private void ApplyLeagueList(string[] downloadedLeagues)
+    {
+        var league = Settings.DataSourceSettings.League;
+        var saved = league.Value;
+        var playerLeague = ReadOrDefault(() => PlayerLeague);
+        var leagueList = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (IsValidLeagueName(playerLeague)) leagueList.Add(playerLeague);
+        if (IsValidLeagueName(saved)) leagueList.Add(saved);
+        leagueList.UnionWith(downloadedLeagues);
         leagueList.Add("Standard");
         leagueList.Add("Hardcore");
-
-        if (!Settings.DataSourceSettings.UseCustomLeague)
-        {
-            if (!leagueList.Contains(Settings.DataSourceSettings.League.Value))
-            {
-                Settings.DataSourceSettings.League.Value = leagueList.MaxBy(x => x == playerLeague);
-            }
-        }
-
-        Settings.DataSourceSettings.League.SetListValues(leagueList.ToList());
+        league.SetListValues(leagueList.ToList());
+        league.Value = IsValidLeagueName(saved) ? saved : IsValidLeagueName(playerLeague) ? playerLeague : "Standard";
     }
 
     private string PlayerLeague

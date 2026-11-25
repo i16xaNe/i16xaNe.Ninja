@@ -80,23 +80,30 @@ internal static class ModMatcher
     public static bool AllFound(Pattern[] lineMods, Pattern[] itemMods)
     {
         if (lineMods.Length > itemMods.Length) return false;
-        var used = new bool[itemMods.Length];
+        var assigned = new int[itemMods.Length];
+        Array.Fill(assigned, -1);
+        var visited = new int[itemMods.Length];
 
-        bool Place(int index)
+        bool TryAssign(int line, int attempt)
         {
-            if (index == lineMods.Length) return true;
             for (var i = 0; i < itemMods.Length; i++)
             {
-                if (used[i] || !Fits(lineMods[index], itemMods[i])) continue;
-                used[i] = true;
-                if (Place(index + 1)) return true;
-                used[i] = false;
+                if (visited[i] == attempt || !Fits(lineMods[line], itemMods[i])) continue;
+                visited[i] = attempt;
+                if (assigned[i] >= 0 && !TryAssign(assigned[i], attempt)) continue;
+                assigned[i] = line;
+                return true;
             }
 
             return false;
         }
 
-        return Place(0);
+        // A broad range may take a mod needed by a narrower range. Move its assignment
+        // instead of retrying every possible permutation of the item's mods.
+        for (var line = 0; line < lineMods.Length; line++)
+            if (!TryAssign(line, line + 1)) return false;
+
+        return true;
     }
 
     /// <summary>

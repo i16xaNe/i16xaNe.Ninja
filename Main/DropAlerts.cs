@@ -2,6 +2,7 @@ using ExileCore.PoEMemory.Components;
 using ExileCore.PoEMemory.MemoryObjects;
 using ExileCore.Shared.Enums;
 using Hexa.NET.ImGui;
+using i16xaNe.Ninja.Enums;
 using i16xaNe.Ninja.Settings;
 using System;
 using System.Collections.Generic;
@@ -25,6 +26,7 @@ public partial class Main
         public double MinChaos;
         public double MaxChaos;
         public bool AllowDivines;
+        public ItemTypes ItemType;
         public Vector3 Position;
         public Vector2 Grid;
 
@@ -37,6 +39,8 @@ public partial class Main
 
     private readonly object _dropAlertLock = new();
     private readonly Dictionary<uint, DropAlert> _dropAlerts = new();
+    private DropAlert[] _visibleDropAlerts;
+    private (double Threshold, bool[] Rules) _visibleDropAlertFilter;
 
     /// <summary>Ground items of this area whose banner is done: picked up, or cleared with the key.</summary>
     private HashSet<uint> _dismissedDrops = [];
@@ -64,27 +68,44 @@ public partial class Main
     private void TrackDropAlert(CustomItem item, Entity worldEntity)
     {
         var settings = Settings.DropAlertSettings;
-        if (!settings.Enabled || worldEntity is not { IsValid: true } || item.PriceData.MaxChaosValue < Threshold(settings.From)) return;
+        if (!settings.Enabled || worldEntity is not { IsValid: true }) return;
 
         lock (_dropAlertLock)
         {
-            if (_dismissedDrops.Contains(worldEntity.Id)) return;
-            if (_dropAlerts.TryGetValue(worldEntity.Id, out var known))
+            if (!HasCurrentPrice(item)) return;
+            var id = worldEntity.Id;
+            if (_dismissedDrops.Contains(id)) return;
+            if (item.PriceData.MaxChaosValue < Threshold(settings.From))
+            {
+                if (_dropAlerts.Remove(id)) _visibleDropAlerts = null;
+                return;
+            }
+
+            if (_dropAlerts.TryGetValue(id, out var known) && known.MinChaos == item.PriceData.MinChaosValue &&
+                known.MaxChaos == item.PriceData.MaxChaosValue)
             {
                 known.Far = false;
                 return;
             }
 
-            _dropAlerts[worldEntity.Id] = new DropAlert
+            _dropAlerts[id] = new DropAlert
             {
                 Name = DropName(item),
                 MinChaos = item.PriceData.MinChaosValue,
                 MaxChaos = item.PriceData.MaxChaosValue,
                 AllowDivines = !IsDivineOrb(item),
+                ItemType = item.ItemType,
                 Position = worldEntity.PosNum,
                 Grid = worldEntity.GridPosNum,
             };
+            _visibleDropAlerts = null;
         }
+    }
+
+    private bool HasCurrentPrice(CustomItem item)
+    {
+        var (data, rules) = PriceSource;
+        return data != null && ReferenceEquals(item.PricedWith, data) && item.PricedUnder == rules;
     }
 
     /// <summary>
@@ -120,6 +141,7 @@ public partial class Main
             {
                 // a label still on screen for a frame must not start the banner again
                 _dropAlerts.Remove(entity.Id);
+                _visibleDropAlerts = null;
                 _dismissedDrops.Add(entity.Id);
             }
             else
@@ -174,7 +196,7 @@ public partial class Main
     /// </summary>
     private void OnDropSeen(CustomItem item, Entity world)
     {
-        if (world is not { IsValid: true }) return;
+        if (world is not { IsValid: true } || !HasCurrentPrice(item)) return;
         TrackDropAlert(item, world);
         if (!Settings.SoundNotificationSettings.Enabled) return;
 
@@ -206,7 +228,33 @@ public partial class Main
         lock (_dropAlertLock)
         {
             _dismissedDrops.UnionWith(_dropAlerts.Keys);
-            _dropAlerts.Clear();
+            ResetActiveDropAlerts();
+        }
+    }
+
+    // Caller holds _dropAlertLock.
+    private void ResetActiveDropAlerts()
+    {
+        _dropAlerts.Clear();
+        _visibleDropAlerts = null;
+    }
+
+    private DropAlert[] VisibleDropAlerts(double threshold)
+    {
+        var rules = Settings.ValuationDisablingSettings.Rules;
+        var filter = (threshold, rules);
+        lock (_dropAlertLock)
+        {
+            if (_visibleDropAlerts == null || _visibleDropAlertFilter != filter)
+            {
+                _visibleDropAlerts = _dropAlerts.Values
+                    .Where(alert => alert.MaxChaos >= threshold && !ValuationDisablingSettings.IsValuationDisabled(rules, alert.ItemType))
+                    .OrderByDescending(alert => alert.MaxChaos)
+                    .ToArray();
+                _visibleDropAlertFilter = filter;
+            }
+
+            return _visibleDropAlerts;
         }
     }
 
@@ -218,7 +266,7 @@ public partial class Main
     {
         lock (_dropAlertLock)
         {
-            _dropAlerts.Clear();
+            ResetActiveDropAlerts();
             if (_dropArea != 0)
             {
                 _areaDropMemory[_dropArea] = (_soundPlayedTracker, _dismissedDrops);
@@ -257,7 +305,7 @@ public partial class Main
     private void StartAlertPreview() => _alertPreviewUntil = Environment.TickCount64 + 8000;
 
     /// <summary>Sample drops for the preview: a jackpot, an unidentified unique, a Divine Orb stack, a cheaper stack.</summary>
-    private List<DropAlert> PreviewAlerts()
+    private DropAlert[] PreviewAlerts()
     {
         var divine = PreviewDivine;
         var at = ReadOrDefault(() => GameController.Player?.PosNum) ?? Vector3.Zero;
@@ -277,22 +325,8 @@ public partial class Main
         if (!settings.Enabled && !preview) return;
         if (settings.ClearHotkey.PressedOnce()) ClearDropAlerts();
 
-        List<DropAlert> alerts;
-        if (preview)
-        {
-            alerts = PreviewAlerts();
-        }
-        else
-        {
-            lock (_dropAlertLock)
-            {
-                // nearly always: nothing to sort, nothing to allocate
-                if (_dropAlerts.Count == 0) return;
-                alerts = _dropAlerts.Values.OrderByDescending(x => x.MaxChaos).ToList();
-            }
-        }
-
-        if (alerts.Count == 0) return;
+        var alerts = preview ? PreviewAlerts() : VisibleDropAlerts(Threshold(settings.From));
+        if (alerts.Length == 0) return;
 
         Vector2? playerScreen = null;
         try
@@ -315,7 +349,7 @@ public partial class Main
         });
         var centerX = ImGui.GetIO().DisplaySize.X / 2f;
         var y = (float)settings.OffsetY.Value;
-        var shown = Math.Min(alerts.Count, settings.MaxShown.Value);
+        var shown = Math.Min(alerts.Length, settings.MaxShown.Value);
         for (var i = 0; i < shown; i++)
         {
             var banner = style switch
@@ -328,9 +362,9 @@ public partial class Main
             y = banner.Bottom + gap;
         }
 
-        if (alerts.Count > shown)
+        if (alerts.Length > shown)
         {
-            var more = $"+{alerts.Count - shown}";
+            var more = $"+{alerts.Length - shown}";
             using (Graphics.SetTextScale(S(0.9f)))
                 Graphics.DrawText(more, new Vector2(MathF.Round(centerX), MathF.Round(y)), Settings.StyleSettings.NormalTextColor, FontAlign.Center);
         }
@@ -350,7 +384,7 @@ public partial class Main
         var (tier, tierColor, border, fade) = AlertLook(alert);
 
         // banners are panels: every number has its currency icon in front, no letters, a range has one icon per end
-        var segments = PriceSegments(alert.MinChaos, alert.MaxChaos, alert.AllowDivines, letters: false);
+        var segments = PriceSegments(alert.MinChaos, alert.MaxChaos, alert.AllowDivines);
         Vector2 nameSize;
         float priceWidth;
         float mark;
@@ -358,7 +392,7 @@ public partial class Main
         {
             nameSize = Graphics.MeasureText(alert.Name);
             mark = Math.Min(MarkSizeFor(nameSize.Y), nameSize.Y + S(6));
-            priceWidth = SegmentsWidth(segments, mark, true, markGap, partGap);
+            priceWidth = SegmentsWidth(segments, mark, markGap, partGap);
         }
 
         var height = MathF.Round(nameSize.Y + S(12));
@@ -392,7 +426,7 @@ public partial class Main
         using (Graphics.SetTextScale(scale))
         {
             Graphics.DrawText(alert.Name, Snap(rect.X + padX + arrowArea + arrowGap, textY), nameColor);
-            DrawSegments(segments, rect.Right - padX - priceWidth, rect.Center.Y, mark, true, markGap, partGap, priceColor, Alpha(st.NormalTextColor, fade));
+            DrawSegments(segments, rect.Right - padX - priceWidth, rect.Center.Y, mark, markGap, partGap, priceColor, Alpha(st.NormalTextColor, fade));
         }
 
         return rect;
@@ -439,7 +473,7 @@ public partial class Main
         float nameScale = S(1f), priceScale = S(1.5f);
         float padX = S(16), padY = S(9), arrowArea = S(14), arrowGap = S(8), lineGap = S(3), markGap = S(6), partGap = S(8);
         var (tier, tierColor, border, fade) = AlertLook(alert);
-        var segments = PriceSegments(alert.MinChaos, alert.MaxChaos, alert.AllowDivines, letters: false);
+        var segments = PriceSegments(alert.MinChaos, alert.MaxChaos, alert.AllowDivines);
 
         Vector2 nameSize;
         using (Graphics.SetTextScale(nameScale)) nameSize = Graphics.MeasureText(alert.Name);
@@ -448,7 +482,7 @@ public partial class Main
         {
             priceHeight = Graphics.MeasureText("0").Y;
             mark = Math.Min(MarkSizeFor(priceHeight), priceHeight + S(4));
-            priceWidth = SegmentsWidth(segments, mark, true, markGap, partGap);
+            priceWidth = SegmentsWidth(segments, mark, markGap, partGap);
         }
 
         var width = MathF.Round(Math.Max(S(300), padX * 2 + Math.Max(arrowArea + arrowGap + nameSize.X, priceWidth)));
@@ -492,7 +526,7 @@ public partial class Main
         var priceCenterY = nameTop + nameSize.Y + lineGap + Math.Max(priceHeight, mark) / 2f;
         using (Graphics.SetTextScale(priceScale))
         {
-            DrawSegments(segments, rect.Center.X - priceWidth / 2f, priceCenterY, mark, true, markGap, partGap, Alpha(tierColor, fade),
+            DrawSegments(segments, rect.Center.X - priceWidth / 2f, priceCenterY, mark, markGap, partGap, Alpha(tierColor, fade),
                 Alpha(st.NormalTextColor, fade));
         }
 
@@ -506,7 +540,7 @@ public partial class Main
         var scale = S(0.95f);
         float padX = S(8), markGap = S(4), partGap = S(5), nameGap = S(9), arrowGap = S(6), arrowArea = S(12);
         var (tier, tierColor, border, fade) = AlertLook(alert);
-        var segments = PriceSegments(alert.MinChaos, alert.MaxChaos, alert.AllowDivines, letters: false);
+        var segments = PriceSegments(alert.MinChaos, alert.MaxChaos, alert.AllowDivines);
 
         Vector2 nameSize;
         float priceWidth, mark;
@@ -514,7 +548,7 @@ public partial class Main
         {
             nameSize = Graphics.MeasureText(alert.Name);
             mark = Math.Min(MarkSizeFor(nameSize.Y), nameSize.Y + S(2));
-            priceWidth = SegmentsWidth(segments, mark, true, markGap, partGap);
+            priceWidth = SegmentsWidth(segments, mark, markGap, partGap);
         }
 
         var height = MathF.Round(nameSize.Y + S(6));
@@ -529,7 +563,7 @@ public partial class Main
         var x = rect.Left + padX;
         using (Graphics.SetTextScale(scale))
         {
-            DrawSegments(segments, x, rect.Center.Y, mark, true, markGap, partGap, Alpha(tierColor, fade), Alpha(st.NormalTextColor, fade));
+            DrawSegments(segments, x, rect.Center.Y, mark, markGap, partGap, Alpha(tierColor, fade), Alpha(st.NormalTextColor, fade));
             x += priceWidth + nameGap;
             Graphics.DrawText(alert.Name, Snap(x, rect.Center.Y - nameSize.Y / 2f), Alpha(Mix(st.NormalTextColor, st.SemiValuableTextColor, 0.5f), fade));
             x += nameSize.X + arrowGap;
@@ -546,7 +580,7 @@ public partial class Main
         var scale = S(1.15f);
         float markGap = S(5), partGap = S(6), gap = S(10), arrowArea = S(14), shadowReach = S(40);
         var (_, tierColor, _, fade) = AlertLook(alert);
-        var segments = PriceSegments(alert.MinChaos, alert.MaxChaos, alert.AllowDivines, letters: false);
+        var segments = PriceSegments(alert.MinChaos, alert.MaxChaos, alert.AllowDivines);
         var outline = Alpha(Color.Black, 0.85f * fade);
         // the outline grows a little with the text, so large text keeps a readable edge
         var stroke = MathF.Max(1, MathF.Round(S(1)));
@@ -557,7 +591,7 @@ public partial class Main
         {
             nameSize = Graphics.MeasureText(alert.Name);
             mark = Math.Min(MarkSizeFor(nameSize.Y), nameSize.Y + S(2));
-            priceWidth = SegmentsWidth(segments, mark, true, markGap, partGap);
+            priceWidth = SegmentsWidth(segments, mark, markGap, partGap);
         }
 
         var width = arrowArea + gap + nameSize.X + gap + priceWidth;
@@ -582,8 +616,8 @@ public partial class Main
 
             Graphics.DrawText(alert.Name, Snap(x, nameY), Alpha(Mix(st.NormalTextColor, st.SemiValuableTextColor, 0.8f), fade));
             x += nameSize.X + gap;
-            DrawSegments(segments, x + stroke, rect.Center.Y + stroke, mark, true, markGap, partGap, outline, outline, skipMarks: true);
-            DrawSegments(segments, x, rect.Center.Y, mark, true, markGap, partGap, Alpha(tierColor, fade), Alpha(st.NormalTextColor, fade));
+            DrawSegments(segments, x + stroke, rect.Center.Y + stroke, mark, markGap, partGap, outline, outline, skipMarks: true);
+            DrawSegments(segments, x, rect.Center.Y, mark, markGap, partGap, Alpha(tierColor, fade), Alpha(st.NormalTextColor, fade));
         }
 
         return rect;
@@ -632,25 +666,19 @@ public partial class Main
             .MaxBy(x => x.Item.PriceData.MaxChaosValue);
     }
 
-    /// <summary>A golden glow that breathes around the label of the best drop, and a marker above it.</summary>
-    private void DrawBestDropHighlight(RectangleF area)
+    /// <summary>A small pulsing highlight around the best drop, with a pointer above its label.</summary>
+    private void DrawBestDropHighlight(RectangleF area, int tier)
     {
-        var gold = Settings.StyleSettings.GoldAccentColor.Value;
+        var color = tier == 4 ? Settings.StyleSettings.GoldAccentColor.Value : TierTextColor(tier);
         var pulse = Pulse(1.1f);
-        for (var k = 1; k <= 4; k++)
-        {
-            var grow = 1f + k * 2f;
-            Graphics.DrawFrame(new RectangleF(area.X - grow, area.Y - grow, area.Width + grow * 2, area.Height + grow * 2),
-                Alpha(gold, (0.95f - k * 0.2f) * (0.45f + 0.55f * pulse)), k == 1 ? 2 : 1);
-        }
-
-        var tip = new Vector2(MathF.Round(area.Center.X), MathF.Round(area.Top - 6 - 3 * pulse));
+        Graphics.DrawFrame(new RectangleF(area.X - 3, area.Y - 3, area.Width + 6, area.Height + 6), Alpha(color, 0.32f + 0.35f * pulse), 1);
+        var tip = new Vector2(MathF.Round(area.Center.X), MathF.Round(area.Top - 5 - 2 * pulse));
         Graphics.DrawConvexPolyFilled(
         [
             tip,
-            tip + new Vector2(-6, -8),
-            tip + new Vector2(6, -8),
-        ], gold);
+            tip + new Vector2(-4, -5),
+            tip + new Vector2(4, -5),
+        ], color);
     }
 
     #endregion

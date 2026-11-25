@@ -13,8 +13,7 @@ using RectangleF = SharpDX.RectangleF;
 namespace i16xaNe.Ninja;
 
 /// <summary>
-/// Drawing primitives of the "native" price style: strips that melt into the item cell,
-/// tooltip-like value panels and plaques docked to ground labels.
+/// Drawing primitives for item prices, tooltip-like panels and plaques docked to ground labels.
 /// Everything is built from boxes, frames, gradients, circles, polygons and text.
 /// </summary>
 public partial class Main
@@ -77,7 +76,7 @@ public partial class Main
             DisenchantWindow = "Ценность распыления уников",
             MoveHint = "Тяните, чтобы передвинуть; двойной щелчок - вернуть на место",
             Chaos = "Хаос",
-            Divine = "Бошечка",
+            Divine = "Див.",
         };
     }
 
@@ -100,6 +99,7 @@ public partial class Main
 
     private readonly Stopwatch _styleStateTimer = Stopwatch.StartNew();
     private bool _styleStateReady;
+    private CollectiveApiData _stylePrices;
 
     /// <summary>Chaos per divine, 0 while the price is unknown.</summary>
     private double _divineValue;
@@ -110,28 +110,31 @@ public partial class Main
     /// The text of a strip by its value, with its size: every strip of a tab formatted and measured its price every frame.
     /// Dropped when the divine price, the price settings, the font or the language change (checked every two seconds).
     /// </summary>
-    private readonly Dictionary<(double Value, bool AllowDivines), (string Text, bool InDivines, Vector2 Size)> _stripTexts = new();
+    private readonly Dictionary<(double Value, bool AllowDivines, bool Quad), (string Text, bool InDivines, Vector2 Size)> _stripTexts = new();
+    private Vector2 _quadDigits;
 
     /// <summary>The price segments of a ground plaque by its range, dropped like the strip texts.</summary>
-    private readonly Dictionary<(double Min, double Max, bool AllowDivines, bool Letters), List<PriceSegment>> _segmentCache = new();
+    private readonly Dictionary<(double Min, double Max, bool AllowDivines), List<PriceSegment>> _segmentCache = new();
 
-    private (string Text, bool InDivines, Vector2 Size) StripText(double value, bool allowDivines)
+    private (string Text, bool InDivines, Vector2 Size) StripText(double value, bool allowDivines, bool quad = false)
     {
-        if (_stripTexts.TryGetValue((value, allowDivines), out var known)) return known;
+        var key = (value, allowDivines, quad);
+        if (_stripTexts.TryGetValue(key, out var known)) return known;
         if (_stripTexts.Count > 4096) _stripTexts.Clear();
-        var (text, inDivines) = FormatPrice(value, allowDivines);
-        text += CurrencyLetter(inDivines);
-        return _stripTexts[(value, allowDivines)] = (text, inDivines, Graphics.MeasureText(text));
+        var (text, inDivines) = FormatStripPrice(value, allowDivines, _labels == StyleLabels.Russian, quad: quad);
+        return _stripTexts[key] = (text, inDivines, Graphics.MeasureText(text));
     }
 
     /// <summary>What the kept price texts were formatted and measured with: they are dropped only when one of these changes.</summary>
-    private (double Divine, bool InDivines, float Switch, int Digits, string Mark, float FontSize, StyleLabels Labels) _styleKey;
+    private (double Divine, bool InDivines, float Switch, int Digits, float FontSize, StyleLabels Labels) _styleKey;
 
     private void UpdateStyleFrameState()
     {
-        if (_styleStateReady && _styleStateTimer.ElapsedMilliseconds < 2000) return;
+        var prices = CollectedData;
+        if (_styleStateReady && ReferenceEquals(_stylePrices, prices) && _styleStateTimer.ElapsedMilliseconds < 2000) return;
         _styleStateTimer.Restart();
         _styleStateReady = true;
+        _stylePrices = prices;
 
         try
         {
@@ -147,17 +150,17 @@ public partial class Main
         // dropping them every two seconds formatted and measured every strip and plaque again in one frame
         var st = Settings.StyleSettings;
         var key = (_divineValue, st.ShowExpensiveInDivines.Value, st.DivineSwitchThreshold.Value, Settings.VisualPriceSettings.SignificantDigits.Value,
-            st.CurrencyMark.Value, ImGui.GetFontSize(), _labels);
+            ImGui.GetFontSize(), _labels);
         if (key == _styleKey) return;
         _styleKey = key;
         _stripTexts.Clear();
+        _quadDigits = default;
         _segmentCache.Clear();
     }
 
     /// <summary>Things that are checked every frame but are cheap until there is something to do.</summary>
     private void UpdateStyleEveryFrame()
     {
-        // panels, tooltips and drop alerts draw the icons whatever the strip mark is
         UpdateCurrencyIcons();
         UpdateSoundConversion();
     }
@@ -177,8 +180,7 @@ public partial class Main
     }
 
     /// <summary>The language of the settings menu and of the panel captions.</summary>
-    private bool UseRussianCaptions() =>
-        Settings.StyleSettings.Language.Value == StyleSettings.LanguageRussian || RussianWanted() && FontHasCyrillic();
+    private bool UseRussianCaptions() => RussianWanted() && FontHasCyrillic();
 
     /// <summary>Russian is chosen, or Auto finds a Russian Windows or a Russian game client; whether it can be drawn is apart.</summary>
     private bool RussianWanted() => Settings.StyleSettings.Language.Value switch
@@ -255,6 +257,8 @@ public partial class Main
 
     // prices are formatted for every strip and plaque every frame: the format strings are made once
     private static readonly string[] CompactFormats = ["#,##0", "#,##0.#", "#,##0.##", "#,##0.###"];
+    private static readonly string[] StripUnitsEnglish = ["k", "M", "B", "T"];
+    private static readonly string[] StripUnitsRussian = ["к", "млн", "млрд", "трлн"];
 
     private static string FormatCompact(double value, int maxDecimals)
     {
@@ -268,32 +272,55 @@ public partial class Main
 
     private string FormatChaos(double chaosValue) => FormatCompact(chaosValue, Settings.VisualPriceSettings.SignificantDigits.Value);
 
-    /// <summary>The number to print and whether it is expressed in divines.</summary>
-    /// <param name="chaosValue">The price</param>
-    /// <param name="allowDivines">False for Divine Orbs: they are always shown in chaos</param>
-    private (string Text, bool InDivines) FormatPrice(double chaosValue, bool allowDivines = true)
+    /// <summary>Chooses the display currency before formatting. Divine Orbs themselves are priced in chaos.</summary>
+    private (double Amount, bool InDivines) PriceInDisplayCurrency(double chaosValue, bool allowDivines, double? sampleDivine)
     {
         var st = Settings.StyleSettings;
-        if (allowDivines && st.ShowExpensiveInDivines && _divineValue > 0 && chaosValue >= _divineValue * st.DivineSwitchThreshold)
+        var divine = sampleDivine ?? _divineValue;
+        if (allowDivines && st.ShowExpensiveInDivines && divine > 0 && chaosValue >= divine * st.DivineSwitchThreshold)
         {
-            return (FormatCompact(chaosValue / _divineValue, 1), true);
+            return (chaosValue / divine, true);
         }
 
-        return (FormatChaos(chaosValue), false);
+        return (chaosValue, false);
     }
 
-    private const string DivineLetter = "D";
-    private const string ChaosLetter = "C";
+    private (string Text, bool InDivines) FormatPrice(double chaosValue, bool allowDivines = true, double? sampleDivine = null)
+    {
+        var (amount, inDivines) = PriceInDisplayCurrency(chaosValue, allowDivines, sampleDivine);
+        return (inDivines ? FormatCompact(amount, 1) : FormatChaos(amount), inDivines);
+    }
 
-    /// <summary>The currency icon (or the drawn disc / diamond until the icons are in) next to a price.</summary>
-    private bool ShowCurrencySymbol => Settings.StyleSettings.CurrencyMark.Value != StyleSettings.MarkLetter;
+    private (string Text, bool InDivines) FormatStripPrice(double chaosValue, bool allowDivines, bool russian,
+        double? sampleDivine = null, bool quad = false)
+    {
+        var (amount, inDivines) = PriceInDisplayCurrency(chaosValue, allowDivines, sampleDivine);
+        var magnitude = Math.Abs(amount);
+        if (!double.IsFinite(amount) || magnitude is < 999.5 or >= 1e15)
+        {
+            if (quad && amount is > 0 and < 0.1) return ("<.1", inDivines);
+            if (quad && magnitude < 999.5)
+            {
+                var decimals = amount is > 0 and < 1 ? 1
+                    : magnitude < 10 ? Math.Min(1, Settings.VisualPriceSettings.SignificantDigits.Value) : 0;
+                return (FormatCompact(amount, decimals), inDivines);
+            }
+            return (inDivines ? FormatCompact(amount, 1) : FormatChaos(amount), inDivines);
+        }
 
-    /// <summary>The D or C after a price.</summary>
-    private bool ShowCurrencyLetter => Settings.StyleSettings.CurrencyMark.Value != StyleSettings.MarkSymbol;
+        var scaled = amount / 1000;
+        var whole = quad && Math.Abs(scaled) >= 10;
+        var unit = 0;
+        while (unit < StripUnitsEnglish.Length - 1 && Math.Abs(scaled) >= (whole ? 999.5 : 999.95))
+        {
+            scaled /= 1000;
+            unit++;
+            whole = quad && Math.Abs(scaled) >= 10;
+        }
 
-    /// <summary>"D" or "C", or nothing when the currency is told by the symbol alone.</summary>
-    private string CurrencyLetter(bool divine) => ShowCurrencyLetter ? divine ? DivineLetter : ChaosLetter : "";
-
+        var suffix = russian && (!quad || unit == 0) ? StripUnitsRussian[unit] : StripUnitsEnglish[unit];
+        return (scaled.ToString(whole ? "0" : "0.#", CultureInfo.InvariantCulture) + suffix, inDivines);
+    }
 
     #endregion
 
@@ -333,7 +360,7 @@ public partial class Main
     {
         if (divine)
         {
-            DrawDiamond(center, size + 1, color);
+            DrawDiamond(center, size, color);
         }
         else
         {
@@ -347,6 +374,66 @@ public partial class Main
 
     #region Item strip
 
+    private const float StripVerticalPadding = 4f;
+
+    private float PriceStripHeight(float lineHeight)
+    {
+        var overlay = Settings.PriceOverlaySettings;
+        return MathF.Max(Math.Abs(overlay.BoxHeight.Value), MathF.Ceiling(lineHeight * overlay.TextScale.Value) + StripVerticalPadding);
+    }
+
+    private static float StripSidePadding(float width) => MathF.Min(2, MathF.Floor(width / 10));
+
+    private static float QuadStripHeight(float cellHeight) => MathF.Floor(cellHeight * 0.45f);
+
+    private (float Icon, float Gap, float Scale) FitQuadStripPrice(float width, float height, Vector2 digits, float textWidth)
+    {
+        var verticalRoom = MathF.Max(1, height - 2);
+        var icon = MathF.Max(1, MathF.Floor(MathF.Min(verticalRoom, width * 0.31f)));
+        var gap = MathF.Min(1, width * 0.1f);
+        var widthForText = MathF.Max(1, MathF.Max(digits.X, textWidth));
+        var scale = MathF.Min(Settings.PriceOverlaySettings.TextScale.Value,
+            MathF.Min(verticalRoom / MathF.Max(digits.Y, 1), (width - icon - gap) / widthForText));
+        return (icon, gap, scale);
+    }
+
+    private (float Icon, float Gap, float Scale) FitStripPrice(float width, float height, Vector2 textSize)
+    {
+        var verticalRoom = MathF.Max(1, height - StripVerticalPadding);
+        // Keep the same icon slot for every price in equally sized cells.
+        var icon = MathF.Max(1, MathF.Floor(MathF.Min(verticalRoom * 0.85f, width * 0.38f)));
+        var gap = MathF.Min(2, width * 0.1f);
+        var textWidth = MathF.Max(textSize.X, 1);
+        var targetScale = MathF.Min(Settings.PriceOverlaySettings.TextScale.Value, verticalRoom / MathF.Max(textSize.Y, 1));
+        var scale = MathF.Min(targetScale, (width - icon - gap) / textWidth);
+        return (icon, gap, scale);
+    }
+
+    private (Color Top, Color Bottom, Color Edge) PricePlateColors(int tier, Color background)
+    {
+        var style = Settings.StyleSettings;
+        if (tier == 4) return (style.PlateTopColor, style.PlateBottomColor, style.GoldAccentColor);
+
+        var border = style.PanelBorderColor.Value;
+        if (tier == 3)
+        {
+            background = Mix(background, style.ValuableTextColor, 0.08f);
+            border = Mix(border, style.ValuableTextColor, 0.6f);
+        }
+        else if (tier == 2)
+        {
+            border = Mix(border, style.SemiValuableTextColor, 0.25f);
+        }
+
+        return (background, background, border);
+    }
+
+    private void FillPricePlate(RectangleF rect, Color top, Color bottom)
+    {
+        if (top == bottom) Graphics.DrawBox(rect, top);
+        else FillVertical(rect, top, bottom);
+    }
+
     /// <summary>
     /// The price strip of one item.
     /// </summary>
@@ -358,101 +445,53 @@ public partial class Main
     /// <param name="textOverride">Replaces the tier text colour, used for the unit value hint</param>
     /// <param name="allowDivines">False for Divine Orbs</param>
     private void DrawPriceStrip(RectangleF itemBox, RectangleF strip, StashPriceOverlayLayout layout, double tierValue, double shownValue, Color? textOverride = null,
-        bool allowDivines = true)
+        bool allowDivines = true, bool quad = false)
     {
+        if (strip.Width <= 2 || strip.Height <= 2) return;
+
         var st = Settings.StyleSettings;
         var tier = GetPriceTier(tierValue);
         var inside = layout.Edge == PriceOverlayEdge.Inside;
         // the strip edge that faces the item art
-        var artEdgeIsTop = layout.Vertical == PriceOverlayVertical.Bottom;
-        var artEdgeY = artEdgeIsTop ? strip.Top : strip.Bottom - 1;
-        var gold = st.GoldAccentColor.Value;
+        var artEdgeY = layout.Vertical == PriceOverlayVertical.Bottom ? strip.Top : strip.Bottom - 1;
+        var (top, bottom, edge) = PricePlateColors(tier, st.StripBackgroundColor);
+        FillPricePlate(strip, top, bottom);
 
-        if (tier == 4)
+        if (tier == 4 || st.OutlineAllPrices)
         {
-            FillVertical(strip, st.PlateTopColor, st.PlateBottomColor);
             if (inside)
             {
-                Graphics.DrawBox(new RectangleF(strip.Left, artEdgeY, strip.Width, 1), gold);
+                Graphics.DrawBox(new RectangleF(strip.Left, artEdgeY, strip.Width, 1), edge);
             }
             else
             {
-                Graphics.DrawFrame(strip, gold, 1);
+                Graphics.DrawFrame(strip, edge, 1);
             }
+        }
 
-            if (st.FrameExtraValuableItems)
-            {
-                Graphics.DrawFrame(itemBox, Mix(gold, Color.Black, 0.25f), 1);
-                Graphics.DrawFrame(new RectangleF(itemBox.X + 1, itemBox.Y + 1, itemBox.Width - 2, itemBox.Height - 2), Alpha(st.ExtraValuableTextColor, 0.2f), 1);
-            }
+        if (tier == 4 && st.FrameExtraValuableItems) Graphics.DrawFrame(itemBox, edge, 1);
+
+        var textColor = textOverride ?? TierTextColor(tier);
+        var (text, inDivines, textSize) = StripText(shownValue, allowDivines, quad);
+        var padding = quad ? MathF.Min(1, StripSidePadding(strip.Width)) : StripSidePadding(strip.Width);
+        var available = strip.Width - padding * 2;
+        if (quad && _quadDigits == default) _quadDigits = Graphics.MeasureText("888");
+        var (icon, gap, textScale) = quad
+            ? FitQuadStripPrice(available, strip.Height, _quadDigits, textSize.X)
+            : FitStripPrice(available, strip.Height, textSize);
+        var x = strip.Left + padding;
+        DrawCurrencyMark(new Vector2(x + icon / 2f, strip.Center.Y), icon, inDivines, textColor);
+        x += icon + gap;
+
+        var textAt = Snap(x, strip.Center.Y - textSize.Y * textScale / 2f);
+        if (textScale != 1)
+        {
+            using (Graphics.SetTextScale(textScale)) Graphics.DrawText(text, textAt, textColor);
         }
         else
         {
-            var dark = st.StripBackgroundColor.Value;
-            if (inside)
-            {
-                // melt into the cell: the part next to the art fades out
-                var fade = MathF.Round(strip.Height * 0.45f);
-                var fadeRect = new RectangleF(strip.Left, artEdgeIsTop ? strip.Top : strip.Bottom - fade, strip.Width, fade);
-                var solidRect = new RectangleF(strip.Left, artEdgeIsTop ? strip.Top + fade : strip.Top, strip.Width, strip.Height - fade);
-                var clear = Alpha(dark, 0);
-                FillVertical(fadeRect, artEdgeIsTop ? clear : dark, artEdgeIsTop ? dark : clear);
-                Graphics.DrawBox(solidRect, dark);
-            }
-            else
-            {
-                Graphics.DrawBox(strip, dark);
-            }
-
-            if (tier >= 2)
-            {
-                DrawFadingLine(strip.Left, strip.Right, artEdgeY, Alpha(TierTextColor(tier), tier == 3 ? 0.9f : 0.4f));
-            }
-
-            if (st.OutlineAllPrices)
-            {
-                if (inside)
-                {
-                    // inside the cell the game's own frame is around it already: only the edge towards the art
-                    if (tier < 2) DrawFadingLine(strip.Left, strip.Right, artEdgeY, Alpha(st.NormalTextColor, 0.3f));
-                }
-                else
-                {
-                    // outside the cell the strip stands on its own: a frame that grows with the price
-                    Graphics.DrawFrame(strip, tier switch
-                    {
-                        3 => Alpha(Mix(gold, Color.Black, 0.1f), 0.8f),
-                        2 => Alpha(st.SemiValuableTextColor, 0.45f),
-                        _ => Alpha(st.PanelBorderColor, 0.8f),
-                    }, 1);
-                }
-            }
+            Graphics.DrawText(text, textAt, textColor);
         }
-
-        var textColor = textOverride ?? TierTextColor(tier);
-        var (text, inDivines, textSize) = StripText(shownValue, allowDivines);
-        // the icon must stay inside the strip
-        var glyph = Math.Min(MarkSizeFor(textSize.Y), strip.Height - 2);
-        const float gap = 3f;
-        var contentWidth = glyph + gap + textSize.X;
-        // the symbol is the first thing to go when the cell is too narrow
-        var showGlyph = ShowCurrencySymbol && contentWidth <= strip.Width - 2;
-        if (!showGlyph) contentWidth = textSize.X;
-
-        var x = strip.Center.X - contentWidth / 2f;
-        if (showGlyph)
-        {
-            DrawCurrencyMark(Snap(x + glyph / 2f, strip.Center.Y), glyph, inDivines, textColor);
-            x += glyph + gap;
-        }
-
-        if (tier == 4 && (strip.Width - contentWidth) / 2f >= 13)
-        {
-            DrawDiamond(Snap(strip.Left + 7, strip.Center.Y), 5, gold);
-            DrawDiamond(Snap(strip.Right - 7, strip.Center.Y), 5, gold);
-        }
-
-        Graphics.DrawText(text, Snap(x, strip.Center.Y - textSize.Y / 2f), textColor);
     }
 
     #endregion
@@ -790,16 +829,19 @@ public partial class Main
     /// each end with its own currency, so "1 chaos - 8 divine" reads with two icons instead of letters.
     /// </summary>
     /// <remarks>The result is shared through a cache (ground plaques and drop alerts ask every frame): it is never changed.</remarks>
-    private List<PriceSegment> PriceSegments(double minChaos, double maxChaos, bool allowDivines, bool letters)
+    private List<PriceSegment> PriceSegments(double minChaos, double maxChaos, bool allowDivines, double? sampleDivine = null)
     {
-        var key = (minChaos, maxChaos, allowDivines, letters);
-        if (_segmentCache.TryGetValue(key, out var known)) return known;
-        if (_segmentCache.Count > 2048) _segmentCache.Clear();
+        var key = (minChaos, maxChaos, allowDivines);
+        if (sampleDivine == null)
+        {
+            if (_segmentCache.TryGetValue(key, out var known)) return known;
+            if (_segmentCache.Count > 2048) _segmentCache.Clear();
+        }
 
         PriceSegment Part(double chaos)
         {
-            var (text, inDivines) = FormatPrice(chaos, allowDivines);
-            return new PriceSegment(text + (letters ? inDivines ? DivineLetter : ChaosLetter : ""), inDivines);
+            var (text, inDivines) = FormatPrice(chaos, allowDivines, sampleDivine);
+            return new PriceSegment(text, inDivines);
         }
 
         List<PriceSegment> segments;
@@ -815,17 +857,18 @@ public partial class Main
             segments = low == high ? [high] : [low, new PriceSegment("-", null), high];
         }
 
-        return _segmentCache[key] = segments;
+        if (sampleDivine == null) _segmentCache[key] = segments;
+        return segments;
     }
 
     /// <summary>Width of a segment line at the current text scale.</summary>
-    private float SegmentsWidth(List<PriceSegment> segments, float mark, bool marks, float markGap, float partGap)
+    private float SegmentsWidth(List<PriceSegment> segments, float mark, float markGap, float partGap)
     {
         var width = 0f;
         for (var i = 0; i < segments.Count; i++)
         {
             if (i > 0) width += partGap;
-            if (marks && segments[i].Divine != null) width += mark + markGap;
+            if (segments[i].Divine != null) width += mark + markGap;
             width += Graphics.MeasureText(segments[i].Text).X;
         }
 
@@ -834,7 +877,7 @@ public partial class Main
 
     /// <summary>Draws a segment line at the current text scale, starting at <paramref name="x"/>, centred on <paramref name="centerY"/>.</summary>
     /// <param name="skipMarks">Leave room for the marks without drawing them: for a text shadow under the line</param>
-    private void DrawSegments(List<PriceSegment> segments, float x, float centerY, float mark, bool marks, float markGap, float partGap,
+    private void DrawSegments(List<PriceSegment> segments, float x, float centerY, float mark, float markGap, float partGap,
         Color color, Color separatorColor, bool skipMarks = false)
     {
         var textHeight = Graphics.MeasureText("0").Y;
@@ -842,7 +885,7 @@ public partial class Main
         {
             if (i > 0) x += partGap;
             var segment = segments[i];
-            if (marks && segment.Divine is { } divine)
+            if (segment.Divine is { } divine)
             {
                 if (!skipMarks) DrawCurrencyMark(Snap(x + mark / 2f, centerY), mark, divine, color);
                 x += mark + markGap;
@@ -865,12 +908,11 @@ public partial class Main
         // The label as given stays the one told apart from the others among the obstacles
         var ownLabel = label;
         label = new RectangleF(MathF.Round(label.X), MathF.Round(label.Y), MathF.Round(label.Width), MathF.Round(label.Height));
+        if (label.Width <= 0 || label.Height <= 4) return RectangleF.Empty;
         var st = Settings.StyleSettings;
         var tier = GetPriceTier(Math.Max(minChaos, maxChaos));
         var textColor = TierTextColor(tier);
-        var gold = st.GoldAccentColor.Value;
-        var marks = ShowCurrencySymbol;
-        var segments = PriceSegments(minChaos, maxChaos, allowDivines, ShowCurrencyLetter);
+        var segments = PriceSegments(minChaos, maxChaos, allowDivines);
 
         // never let the text grow taller than the label it is docked to
         var baseLineHeight = Math.Max(1f, Graphics.MeasureText("0").Y);
@@ -881,37 +923,18 @@ public partial class Main
         {
             const float padX = 7f, markGap = 4f, partGap = 5f;
             var textHeight = Graphics.MeasureText("0").Y;
-            var mark = marks ? Math.Min(MarkSizeFor(textHeight), label.Height - 4) : 0f;
-            var width = MathF.Round(padX * 2 + SegmentsWidth(segments, mark, marks, markGap, partGap));
+            var mark = Math.Min(MarkSizeFor(textHeight), label.Height - 4);
+            var width = MathF.Ceiling(padX * 2 + SegmentsWidth(segments, mark, markGap, partGap));
             var right = new RectangleF(label.Right - 1, label.Top, width, label.Height);
             var left = new RectangleF(label.Left - width + 1, label.Top, width, label.Height);
             var plaque = PickFreeSide(right, left, ownLabel, obstacles);
 
-            if (tier == 4)
-            {
-                FillVertical(plaque, st.PlateTopColor, st.PlateBottomColor);
-            }
-            else
-            {
-                Graphics.DrawBox(plaque, tier == 3 ? Mix(st.PanelBackgroundColor, st.ValuableTextColor, 0.06f) : st.PanelBackgroundColor.Value);
-            }
-
-            var border = tier switch
-            {
-                4 => gold,
-                3 => Mix(gold, Color.Black, 0.1f),
-                2 => Alpha(st.SemiValuableTextColor, 0.5f),
-                _ => st.PanelBorderColor.Value,
-            };
+            var (top, bottom, edge) = PricePlateColors(tier, st.PanelBackgroundColor);
+            FillPricePlate(plaque, top, bottom);
+            var border = tier == 4 && !st.FrameExtraValuableItems ? st.PanelBorderColor.Value : edge;
             Graphics.DrawFrame(plaque, border, 1);
 
-            if (tier == 4 && st.FrameExtraValuableItems)
-            {
-                var both = RectangleF.Union(label, plaque);
-                Graphics.DrawFrame(new RectangleF(both.Left - 3, both.Top - 3, both.Width + 6, both.Height + 6), gold, 1);
-            }
-
-            DrawSegments(segments, plaque.Left + padX, plaque.Center.Y, mark, marks, markGap, partGap, textColor, st.NormalTextColor);
+            DrawSegments(segments, plaque.Left + padX, plaque.Center.Y, mark, markGap, partGap, textColor, st.NormalTextColor);
             obstacles?.Add(plaque);
             return plaque;
         }
@@ -920,8 +943,9 @@ public partial class Main
     /// <summary>The side that covers the least of the other labels and plaques; the right one when it is free or nothing is better.</summary>
     private static RectangleF PickFreeSide(RectangleF right, RectangleF left, RectangleF own, List<RectangleF> obstacles)
     {
-        if (obstacles == null || obstacles.Count == 0) return right;
         var display = ImGui.GetIO().DisplaySize;
+        if (obstacles == null || obstacles.Count == 0)
+            return right.Right > display.X && left.Left >= 0 ? left : right;
 
         float Covered(RectangleF candidate)
         {

@@ -84,8 +84,9 @@ public class StashOverview
     [JsonIgnore]
     public bool AllFoil => _allFoil ??= Lines is { Count: > 0 } lines && lines.TrueForAll(x => x is { IsFoil: true });
 
-    /// <summary>Whether a line is used for pricing: not a foil copy, unless the whole list is foil (see <see cref="AllFoil"/>).</summary>
-    public bool Usable(Line line) => line != null && (!line.IsFoil || AllFoil);
+    /// <summary>Whether a line has a market price and matches this overview's foil policy.</summary>
+    public bool Usable(Line line) =>
+        line?.ChaosValue is > 0 and var value && double.IsFinite(value) && (!line.IsFoil || AllFoil);
 
     /// <summary>Lines by name; foil lines are left out (see <see cref="Usable"/>).</summary>
     [JsonIgnore]

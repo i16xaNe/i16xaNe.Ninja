@@ -32,18 +32,19 @@ public class CurrencyOverviewData
                 "divine" => core.rates?.chaos ?? 0f,
                 _ => 0f,
             };
-            if (rate <= 0) return result;
+            if (!float.IsFinite(rate) || rate <= 0) return result;
 
             var lineById = new Dictionary<string, Line>();
             foreach (var line in lines)
             {
-                if (line?.id != null) lineById.TryAdd(line.id, line);
+                if (line is { id: not null, primaryValue: > 0 } && float.IsFinite(line.primaryValue.Value * rate))
+                    lineById.TryAdd(line.id, line);
             }
 
             foreach (var item in items)
             {
                 if (item?.name == null || item.id == null || !lineById.TryGetValue(item.id, out var line)) continue;
-                result.TryAdd(item.name, (line, item, (line.primaryValue ?? 0) * rate));
+                result.TryAdd(item.name, (line, item, line.primaryValue.Value * rate));
             }
 
             // an overview priced in divines may leave the divine itself out of its lines: its price is the rate. Without it

@@ -33,33 +33,39 @@ internal static class AudioConverter
             using var stream = File.OpenRead(path);
             Span<byte> header = stackalloc byte[12];
             if (stream.Read(header) < 12 || !header[..4].SequenceEqual("RIFF"u8) || !header[8..12].SequenceEqual("WAVE"u8)) return null;
+            var end = 8L + BinaryPrimitives.ReadUInt32LittleEndian(header[4..]);
+            if (end < header.Length || end > stream.Length) return null;
 
             uint bytesPerSecond = 0;
+            ushort bytesPerFrame = 0;
             Span<byte> chunk = stackalloc byte[8];
             Span<byte> format = stackalloc byte[16];
-            while (stream.Read(chunk) == 8)
+            while (stream.Position <= end - chunk.Length && stream.Read(chunk) == chunk.Length)
             {
                 var size = BinaryPrimitives.ReadUInt32LittleEndian(chunk[4..]);
+                var next = stream.Position + size + (size & 1);
+                if (next > end) return null;
                 if (chunk[..4].SequenceEqual("fmt "u8))
                 {
                     if (size < 16 || stream.Read(format) < 16) return null;
                     var tag = BinaryPrimitives.ReadUInt16LittleEndian(format);
+                    var channels = BinaryPrimitives.ReadUInt16LittleEndian(format[2..]);
+                    var sampleRate = BinaryPrimitives.ReadUInt32LittleEndian(format[4..]);
                     var bits = BinaryPrimitives.ReadUInt16LittleEndian(format[14..]);
                     // 1 is PCM; 0xFFFE (extensible) is checked no further, the converter takes it to be safe
                     if (tag != 1 || bits != 16) return null;
                     bytesPerSecond = BinaryPrimitives.ReadUInt32LittleEndian(format[8..]);
-                    if (bytesPerSecond == 0) return null;
-                    stream.Seek(size - 16 + (size & 1), SeekOrigin.Current);
+                    bytesPerFrame = BinaryPrimitives.ReadUInt16LittleEndian(format[12..]);
+                    if (channels == 0 || sampleRate == 0 || bytesPerFrame != channels * 2 ||
+                        bytesPerSecond != (long)sampleRate * bytesPerFrame) return null;
                 }
                 else if (chunk[..4].SequenceEqual("data"u8))
                 {
                     // the format comes before the data in every valid file
-                    return bytesPerSecond == 0 ? null : Math.Min(size, stream.Length - stream.Position) / (double)bytesPerSecond;
+                    return bytesPerFrame == 0 || size == 0 || size % bytesPerFrame != 0 ? null : size / (double)bytesPerSecond;
                 }
-                else
-                {
-                    stream.Seek(size + (size & 1), SeekOrigin.Current);
-                }
+
+                stream.Position = next;
             }
 
             return null;

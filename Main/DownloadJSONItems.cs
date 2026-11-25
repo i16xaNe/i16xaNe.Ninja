@@ -72,6 +72,9 @@ public partial class Main
     }
 
     private readonly object _reloadLock = new();
+    private string _requestedPriceLeague;
+    private string _loadedPriceLeague;
+    private volatile bool _lastPriceReloadFailed;
 
     /// <summary>A reload asked for while another one runs: it runs right after, so a league switch is never lost.</summary>
     private (string League, bool Force)? _pendingReload;
@@ -79,15 +82,41 @@ public partial class Main
     /// <summary>When the last load was asked for, in ticks of this session: the automatic reload counts from it.</summary>
     private long _lastReloadStartedAt = Environment.TickCount64;
 
+    private static bool IsValidLeagueName(string league) =>
+        !string.IsNullOrWhiteSpace(league) && league.Length <= 200 && !league.EndsWith('.') &&
+        league.IndexOfAny(Path.GetInvalidFileNameChars()) < 0;
+
     private void StartDataReload(string league, bool forceRefresh)
     {
         _lastReloadStartedAt = Environment.TickCount64;
+        var valid = IsValidLeagueName(league);
+
         lock (_reloadLock)
         {
+            var leagueChanged = !string.Equals(_requestedPriceLeague, league, StringComparison.OrdinalIgnoreCase);
+            _requestedPriceLeague = league;
+            if (!valid || !string.Equals(_loadedPriceLeague, league, StringComparison.OrdinalIgnoreCase))
+            {
+                CollectedData = null;
+                _loadedPriceLeague = null;
+            }
+
+            if (leagueChanged)
+            {
+                lock (_dropAlertLock) ResetActiveDropAlerts();
+            }
+
+            if (!valid)
+            {
+                _pendingReload = null;
+                return;
+            }
+
             if (_updating != 0)
             {
                 // the newest request wins, and a forced one stays forced
-                _pendingReload = (league, forceRefresh || _pendingReload is { Force: true } && _pendingReload.Value.League == league);
+                _pendingReload = (league, forceRefresh || _pendingReload is { Force: true } pending &&
+                    string.Equals(pending.League, league, StringComparison.OrdinalIgnoreCase));
                 LogMessage($"Prices for {league} will load after the current update", 5);
                 return;
             }
@@ -109,6 +138,7 @@ public partial class Main
             }
             catch (Exception ex)
             {
+                _lastPriceReloadFailed = true;
                 LogError($"Price update for {league} failed: {ex.Message}");
             }
 
@@ -135,7 +165,9 @@ public partial class Main
 
         using var gate = new SemaphoreSlim(ParallelLoads);
         var downloaded = 0;
-        var failed = 0;
+        var loaded = 0;
+        var webAnswers = 0;
+        var webFailures = 0;
 
         async Task Load<T>(string file, string url, string type, Action<CollectiveApiData, T> set) where T : class
         {
@@ -144,19 +176,19 @@ public partial class Main
             {
                 // no answer for the first few lists and none downloaded: poe.ninja cannot be reached, the saved copies are
                 // read at once instead of waiting for every other list to time out
-                var unreachable = tryWebFirst && Volatile.Read(ref failed) >= ParallelLoads && Volatile.Read(ref downloaded) == 0;
+                var unreachable = tryWebFirst && Volatile.Read(ref webFailures) >= ParallelLoads && Volatile.Read(ref webAnswers) == 0;
                 var web = tryWebFirst && !unreachable;
                 // once poe.ninja is known to be unreachable, a list without a saved copy is not asked for either: each ask
                 // would wait out the whole timeout, and nothing is shown until every list is done
-                if (await LoadData<T>(file, string.Format(url, Uri.EscapeDataString(league), type), league, web, x => set(newData, x),
-                        webFallback: !unreachable))
+                var result = await LoadData<T>(file, string.Format(url, Uri.EscapeDataString(league), type), league, web, x =>
                 {
-                    Interlocked.Increment(ref downloaded);
-                }
-                else if (web)
-                {
-                    Interlocked.Increment(ref failed);
-                }
+                    set(newData, x);
+                    Interlocked.Increment(ref loaded);
+                }, webFallback: !unreachable);
+
+                if (result == WebResult.Loaded) Interlocked.Increment(ref downloaded);
+                if (result != WebResult.Failed) Interlocked.Increment(ref webAnswers);
+                else if (web) Interlocked.Increment(ref webFailures);
             }
             finally
             {
@@ -182,16 +214,22 @@ public partial class Main
             }
         }
 
-        newData.BuildIndex();
+        if (loaded > 0) newData.BuildIndex();
 
         // a newer request for another league is waiting: these prices are already stale, it publishes its own
         lock (_reloadLock)
         {
-            if (_pendingReload is { } pending && pending.League != league) return;
+            if (!string.Equals(_requestedPriceLeague, league, StringComparison.OrdinalIgnoreCase)) return;
+            _lastPriceReloadFailed = loaded == 0 || tryWebFirst && downloaded == 0;
+            if (loaded > 0)
+            {
+                _loadedPriceLeague = league;
+                CollectedData = newData;
+            }
         }
 
-        CollectedData = newData;
-        LogMessage($"Prices for {league} loaded{(downloaded > 0 ? $", {downloaded} lists from poe.ninja" : " from the saved copies")}.", 5);
+        if (loaded == 0) LogError($"No price lists available for {league}.");
+        else LogMessage($"Loaded {loaded} price lists for {league} ({downloaded} from poe.ninja).", 5);
     }
 
     private async Task<bool> IsLocalCacheStale(string metadataPath)
@@ -214,26 +252,20 @@ public partial class Main
     /// Loads one overview: from poe.ninja first when the saved copy is stale, otherwise from the saved copy, each one the
     /// fallback of the other. When both fail the empty default stays, so one missing list never stops the rest.
     /// </summary>
-    /// <returns>True when the list came from poe.ninja</returns>
-    private async Task<bool> LoadData<T>(string fileName, string url, string league, bool tryWebFirst, Action<T> dataAction, bool webFallback = true)
+    /// <returns>The result of the web request, if one was made.</returns>
+    private async Task<WebResult> LoadData<T>(string fileName, string url, string league, bool tryWebFirst, Action<T> dataAction, bool webFallback)
         where T : class
     {
         var backupFile = Path.Join(NinjaDirectory, league, fileName);
         if (tryWebFirst)
         {
-            switch (await LoadDataFromWeb(fileName, url, dataAction, backupFile))
-            {
-                case WebResult.Loaded:
-                    return true;
-                case WebResult.EmptyKeptCopy:
-                    // poe.ninja was reached: counted as such, so a few empty lists never make it look unreachable
-                    await LoadDataFromBackup(fileName, dataAction, backupFile);
-                    return true;
-            }
+            var result = await LoadDataFromWeb(fileName, url, dataAction, backupFile);
+            if (result != WebResult.Loaded) await LoadDataFromBackup(fileName, dataAction, backupFile);
+            return result;
         }
 
-        if (await LoadDataFromBackup(fileName, dataAction, backupFile)) return false;
-        return !tryWebFirst && webFallback && await LoadDataFromWeb(fileName, url, dataAction, backupFile) != WebResult.Failed;
+        if (await LoadDataFromBackup(fileName, dataAction, backupFile) || !webFallback) return WebResult.Failed;
+        return await LoadDataFromWeb(fileName, url, dataAction, backupFile);
     }
 
     private async Task<bool> LoadDataFromBackup<T>(string fileName, Action<T> dataAction, string backupFile) where T : class
@@ -246,7 +278,7 @@ public partial class Main
 
         try
         {
-            if (JsonConvert.DeserializeObject<T>(await File.ReadAllTextAsync(backupFile)) is not { } data) return false;
+            if (JsonConvert.DeserializeObject<T>(await File.ReadAllTextAsync(backupFile)) is not { } data || IsEmptyOverview(data)) return false;
             dataAction(data);
             return true;
         }
@@ -261,15 +293,14 @@ public partial class Main
     {
         Failed,
         Loaded,
-
-        /// <summary>poe.ninja answered with an empty list while a saved copy exists: the copy is used and kept.</summary>
-        EmptyKeptCopy,
+        Empty,
     }
 
     private static bool IsEmptyOverview(object data) => data switch
     {
-        CurrencyOverviewData.RootObject exchange => exchange.lines is not { Length: > 0 },
-        StashOverview stash => stash.Lines is not { Count: > 0 },
+        CurrencyOverviewData.RootObject exchange => exchange.LinesByName.Count == 0,
+        StashOverview stash => stash.Lines is not { Count: > 0 } ||
+                               !stash.Lines.Exists(line => (line is { Name: not null } or { BaseType: not null }) && stash.Usable(line)),
         _ => false,
     };
 
@@ -291,7 +322,7 @@ public partial class Main
         }
 
         // an empty list (poe.ninja having a bad moment, a league just started) does not wipe out a saved copy with prices
-        if (IsEmptyOverview(data) && File.Exists(backupFile)) return WebResult.EmptyKeptCopy;
+        if (IsEmptyOverview(data)) return WebResult.Empty;
 
         try
         {

@@ -6,6 +6,7 @@ using ExileCore.PoEMemory.Elements.InventoryElements;
 using ExileCore.Shared.Enums;
 using i16xaNe.Ninja.API.PoeNinja;
 using i16xaNe.Ninja.Enums;
+using i16xaNe.Ninja.Settings;
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -181,7 +182,7 @@ public partial class Main
         string.Equals(ninjaName.Replace('\x2019', '\x27'), gameName.Replace('\x2019', '\x27'), StringComparison.Ordinal);
 
     private const int HoverRefreshMs = 250;
-    private ((long Icon, long Entity, CollectiveApiData Data) Key, long At, CustomItem Item) _hoveredCache;
+    private ((long Icon, long Entity, (CollectiveApiData Data, bool[] Rules) Source) Key, long At, CustomItem Item) _hoveredCache;
 
     /// <summary>
     /// The tooltip of an item element. ExileApi 330 no longer hands it out as Element.Tooltip of the item cell:
@@ -232,7 +233,7 @@ public partial class Main
 
         // the same item under the cursor is read and priced again only a few times a second, not every frame;
         // a stack split or a price reload changes the key at once
-        var key = (hover.Address, poeEntity.Address, CollectedData);
+        var key = (hover.Address, poeEntity.Address, PriceSource);
         var now = Environment.TickCount64;
         if (_hoveredCache.Item != null && _hoveredCache.Key == key && now - _hoveredCache.At < HoverRefreshMs)
         {
@@ -322,18 +323,13 @@ public partial class Main
 
     private void GetValue(CustomItem item)
     {
-        var data = CollectedData;
-        // an item kept between refreshes is priced once per price load
-        if (data != null && ReferenceEquals(item.PricedWith, data)) return;
+        var (data, rules) = PriceSource;
+        if (data != null && ReferenceEquals(item.PricedWith, data) && item.PricedUnder == rules) return;
         item.PricedWith = data;
+        item.PricedUnder = rules;
 
-        // an item may be priced again after a reload: nothing of the old price stays
         var price = item.PriceData;
-        price.MinChaosValue = 0;
-        price.MaxChaosValue = 0;
-        price.ChangeInLast7Days = 0;
-        price.ChangeSparkline7Days = [];
-        price.DetailsId = null;
+        price.ResetMarketPrice();
 
         try
         {
@@ -345,7 +341,7 @@ public partial class Main
             }
 
             if (data == null || item.BaseName == null || item.BaseName.Contains("Rogue's Marker") ||
-                Settings.ValuationDisablingSettings.IsValuationDisabled(item.ItemType))
+                ValuationDisablingSettings.IsValuationDisabled(rules, item.ItemType))
             {
                 return;
             }
@@ -415,6 +411,8 @@ public partial class Main
         }
         catch (Exception ex)
         {
+            item.PricedWith = null;
+            price.ResetMarketPrice();
             if (Settings.DebugSettings.EnableDebugLogging) LogMessage($"Unable to price {item.BaseName}: {ex.Message}", 5, Color.Red);
         }
         finally

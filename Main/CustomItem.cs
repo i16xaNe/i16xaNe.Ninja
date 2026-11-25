@@ -124,6 +124,7 @@ public class CustomItem
 
     /// <summary>The price data the item was priced with: it is priced again only when new data is loaded.</summary>
     public object PricedWith;
+    internal bool[] PricedUnder;
 
     public MapData MapInfo { get; set; } =  new MapData();
     public CurrencyData CurrencyInfo { get; set; } =  new CurrencyData();
@@ -186,6 +187,17 @@ public class CustomItem
         ClassName = "";
         BaseName = "";
         UniqueNameCandidates = [];
+    }
+
+    internal CustomItem(string gemName, int level, int quality, bool corrupted)
+    {
+        ItemType = ItemTypes.SkillGem;
+        BaseName = GemName = gemName;
+        ClassName = "Support Skill Gem";
+        GemLevel = level;
+        Quality = quality;
+        IsIdentified = true;
+        IsCorrupted = corrupted;
     }
 
     public CustomItem(Entity itemEntity, Element element)
@@ -738,4 +750,13 @@ public class RelevantPriceData
     /// <summary>Expedition gamble: the prices of the uniques the base may turn into.</summary>
     public List<double> ItemBasePrices { get; set; } = [];
     public string DetailsId { get; set; }
+
+    internal void ResetMarketPrice()
+    {
+        MinChaosValue = 0;
+        MaxChaosValue = 0;
+        ChangeInLast7Days = 0;
+        ChangeSparkline7Days = [];
+        DetailsId = null;
+    }
 }

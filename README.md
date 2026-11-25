@@ -13,15 +13,21 @@ The settings live under `config/i16xaNe.Ninja` and `config/global/i16xaNe.Ninja_
 
 ## What it shows
 
-- **Items**: a price strip on every item in the stash, the inventory and in league and vendor windows. The text goes
-  from parchment to gold as the value grows; extra valuable items get a plate and a golden frame.
+- **Items**: a price strip on items in the stash, inventory, league and vendor windows. Ordinary prices use muted text,
+  valuable ones use amber text, and extra valuable ones use gold text and an optional frame. In Ritual the market
+  price goes at the top of the reward cell, away from the tribute cost. A Chaos Orb or Divine Orb icon identifies each
+  price. Currency icons line up at the left and use the same size in equally sized cells. Large values use compact
+  notation such as 1.2k. Adjust the font size under **Prices → Price text size**.
+  Quad tabs use a shorter strip, a common text size and compact values. The hovered tooltip shows the detailed value.
 - **Panels**: the worth of the open stash tab with its most valuable items, the inventory total, the trade window
   (theirs, yours, profit or loss), league and vendor windows (Ritual, Kingsmarch, Mercenary, trapped stash, vendors)
   and Ultimatum (earned so far, the next wave, the final round). Every panel can be dragged by the dots in its corner.
 - **Hovered item**: a tooltip with the price in chaos and divines, the price of one item of a stack, the seven day change;
   for an Inscribed Ultimatum what it takes and what it gives.
-- **Ground**: a price plaque next to a ground label (a range when an unidentified unique can be one of several items),
-  the names an unidentified unique may be, a pulsing glow around the most valuable drop.
+- **Ground**: a price plaque next to a ground label, with the same price colours. An unidentified unique
+  shows a price range when it can be one of several items. The most valuable drop can have a pulsing outline.
+- **Memory Vaults**: prices on Forbidden Reliquary rewards. When only the tooltip is available, gem and stack prices
+  can be matched from the displayed name and item details.
 - **Drop alerts**: a banner at the top of the screen with an arrow towards the item; it stays until the item is picked
   up. Four styles, any size.
 - **Drop sounds**: one sound for a valuable drop and one for an extra valuable drop, from twelve built-in sounds, the
@@ -31,11 +37,19 @@ Unique variants that poe.ninja prices apart (Mageblood by flasks, Voices by pass
 
 ## Settings
 
-The menu has sections on the left (Prices, Ground, Alerts, Sound, Panels, Look, League, Other; in Russian Цены,
-На земле, Уведомления, Звук, Панели, Оформление, Лига, Прочее). Each shows its main settings as rows, the rest behind
-"All settings of the section", and a live preview on the right. Rows that depend on a switch that is off are dimmed.
-Its colours come from the ExileApi theme or the built-in dark gold (Look). The language (RU / EN) is at the bottom of
-the sidebar; Russian needs the Cyrillic glyph range in the ExileApi font settings.
+The sections are in the sidebar on wide windows and in a list at the top on smaller ones. Use **Main settings** or
+**All settings** at the top of each section. The menu remembers the choice for each section while the plugin is loaded.
+Prices, Ground, Alerts and Look show a live preview on the right when there is room. On smaller windows, open
+**Live preview** above the settings. Controls that depend on an inactive switch are dimmed.
+
+The menu follows the active ExileApi theme. The language selector has Auto, RU and EN.
+Russian text needs a font with Cyrillic glyphs in ExileApi. The interface displays English until the font supports Cyrillic.
+
+The league list refreshes in the background. The saved league or the character's league is available as soon as the
+plugin starts.
+
+Selecting a league manually turns off automatic selection by character. To use a private league, open
+**League → All settings**, enable **League name typed by hand**, enter the name and select **Apply**.
 
 Where the ground prices, the glow, the alerts and the sound start is picked from presets (everything, 30+, 50+, 500+
 chaos) or typed as a value of your own.
@@ -83,6 +97,7 @@ The game's rules apply to it as to any tool that clicks for you.
 ## Notes
 
 - Items poe.ninja does not list have no price.
+- Changing which item types to price updates the open windows, ground labels and price lookup caches.
 - Prices are saved in a `NinjaData` folder inside the plugin's own folder under `Plugins/Temp` and reloaded on a timer
   (League > Reload automatically).
 - Other plugins can ask for a price through the plugin bridge: `NinjaPrice.GetValue` (an item entity) and
