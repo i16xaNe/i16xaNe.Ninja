@@ -503,9 +503,7 @@ public partial class Main
     private (long At, Element Window, string Key) _openLeagueWindow;
 
     /// <summary>
-    /// The league or vendor window whose items are priced, and its name. Null when none is open. Asked every frame while the
-    /// stash is closed: the open window is checked every frame (its panel goes the moment it closes), while none is open the
-    /// five windows are looked through a few times a second, not every frame.
+    /// The active league or vendor window and its name. Check the selected window every frame and throttle the search when none is open.
     /// </summary>
     private (Element Window, string Title, string Key)? GetOpenLeagueWindow()
     {
@@ -564,7 +562,8 @@ public partial class Main
                Check("kingsmarch", () => ui.VillageRewardWindow) ??
                Check("mercenary", () => ui.MercenaryEncounterWindow) ??
                Check("voyage", () => ui.VoyageRewardWindow) ??
-               Check("vendor", () => ui.PurchaseWindow);
+               Check("vendor", () => ui.PurchaseWindow is { TabContainer.VisibleStash.Address: not 0 } purchase ? purchase : null) ??
+               Check("vendor", () => _offlineMerchant);
     }
 
     private void DrawLeagueWindowPrices()
@@ -578,14 +577,15 @@ public partial class Main
 
         if (GetOpenLeagueWindow() is not { } open) return;
         var (window, title, key) = open;
-        var tabs = window switch
+        StashTabContainer tabs = window switch
         {
             VillageRewardWindow village => village.TabContainer,
             PurchaseWindow vendor => vendor.TabContainer,
             VoyageRewardWindow voyage => voyage.ItemContainer,
+            StashElement merchant => merchant.StashTabContainer,
             _ => null,
         };
-        var stash = tabs?.VisibleStash;
+        var stash = window is StashElement offlineMerchant ? offlineMerchant.VisibleStash : tabs?.VisibleStash;
         var inventory = window is RitualWindow ritual ? ritual.InventoryElement : stash;
         var view = new WindowView(window.Address, inventory?.Address ?? 0, tabs?.VisibleStashIndex ?? 0,
             ReadOrDefault(() => stash?.NestedVisibleInventoryIndex) ?? -1);

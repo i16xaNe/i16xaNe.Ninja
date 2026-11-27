@@ -36,6 +36,7 @@ public partial class Main
     private List<CustomItem> ItemsToDrawList = [];
     private List<CustomItem> InventoryItemsToDrawList = [];
     private StashElement StashPanel;
+    private StashElement _offlineMerchant;
     private InventoryElement InventoryPanel;
     private ExileCore.PoEMemory.Elements.ExpeditionElements.ExpeditionVendorElement HagglePanel;
 
@@ -257,13 +258,14 @@ public partial class Main
         }
 
         var ui = GameController.Game.IngameState.IngameUi;
-        // the own stash, the guild stash, or the merchant's tabs (a StashElement too)
+        // The offline merchant also exposes a StashElement, but its stock is drawn with other vendor windows.
+        _offlineMerchant = ReadOrDefault(() => ui.OfflineMerchantPanel is
+            { Address: not 0, IsVisible: true, IsValid: true, VisibleStash.Address: not 0 } merchant ? merchant : null);
         StashPanel = ReadOrDefault(() => ui.StashElement);
-        _stashPanelOpen = ReadOrDefault(() => StashPanel is { IsVisible: true });
+        _stashPanelOpen = ReadOrDefault(() => StashPanel is { IsVisible: true } && StashPanel.Address != _offlineMerchant?.Address);
         if (!_stashPanelOpen)
         {
-            StashPanel = ReadOrDefault<StashElement>(() => ui.GuildStashElement is { IsVisible: true, IsValid: true } guild ? guild : null)
-                         ?? ReadOrDefault(() => ui.OfflineMerchantPanel is { IsVisible: true, IsValid: true, VisibleStash: not null } merchant ? merchant : null);
+            StashPanel = ReadOrDefault<StashElement>(() => ui.GuildStashElement is { IsVisible: true, IsValid: true } guild ? guild : null);
             _stashPanelOpen = StashPanel != null;
         }
         InventoryPanel = ReadOrDefault(() => ui.InventoryPanel);
@@ -272,7 +274,9 @@ public partial class Main
         // read once a frame here, outside the guarded parts: a part that failed and is skipped for a moment must not leave
         // them saying "open" with the window closed (the kept strips would be drawn over the world)
         _inventoryOpen = ReadOrDefault(() => InventoryPanel is { IsVisible: true });
-        _haggleOpen = ReadOrDefault(() => HagglePanel is { IsVisible: true });
+        // The HUD can expose a regular shop through HaggleWindow too. Its items already belong to the vendor overlay.
+        _haggleOpen = _offlineMerchant == null && ReadOrDefault(() => HagglePanel is { IsVisible: true }) &&
+                     !ReadOrDefault(() => ui.PurchaseWindow is { IsVisible: true, TabContainer.VisibleStash.Address: not 0 });
 
         // before the check for prices: a run still going when they are gone must be ended (and the button let go) here
         Guarded("pickup", UpdatePickup);
